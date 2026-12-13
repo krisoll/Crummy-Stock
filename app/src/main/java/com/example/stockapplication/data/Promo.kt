@@ -57,6 +57,12 @@ data class Promo(
     val startsAt: Long? = null,
     /** Epoch millis the promo stops being active, or null for "until switched off". */
     val endsAt: Long? = null,
+    /** Global identity for sync (docs/SYNC.md §2); empty until the schema-12 backfill or a write. */
+    val uuid: String = "",
+    /** Epoch millis of the last change this record admits to (§5). */
+    val at: Long = 0L,
+    /** 1 while an edit here has not been committed to the hub (§6.11). Local-only flag. */
+    val dirty: Int = 0,
 ) {
     /** The picked products, parsed. Empty for a category promo. */
     val productIdList: List<Long>

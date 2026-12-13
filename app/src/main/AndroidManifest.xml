@@ -5,6 +5,19 @@
     <uses-permission android:name="android.permission.CAMERA" />
 
     <!--
+        Lets the in-app updater hand a downloaded APK to Android's package installer. On
+        Android 8+ the user must also allow "install unknown apps" for CrummyStock, which the
+        updater opens the right settings page for.
+
+        Google Play treats this as a sensitive permission: an app whose only purpose is
+        distributing other apps is rejected, and an in-app updater for a Play-installed app
+        should use Play's own in-app update API instead. This project is distributed as an APK
+        from GitHub releases; if a Play-specific build is added later, move this permission to
+        the sideload-only flavour rather than shipping it to Play.
+    -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!--
         Optional haptic feedback for scanning. A normal (non-dangerous) permission, so it is
         granted at install time with no prompt, and the app works fine on devices that cannot
         vibrate at all — the scanner simply loses its buzz.

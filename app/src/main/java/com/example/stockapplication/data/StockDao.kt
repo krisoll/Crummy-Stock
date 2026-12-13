@@ -3,6 +3,7 @@ package com.example.stockapplication.data
 import androidx.room.Dao
 import androidx.room.Delete
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
@@ -33,23 +34,47 @@ interface StockDao {
     suspend fun findPromo(id: Long): Promo?
 
     @Insert
-    suspend fun insertPromo(promo: Promo): Long
+    suspend fun insertPromoRecord(promo: Promo): Long
+
+    /** Creates a promo, stamping its sync envelope (docs/SYNC.md §6.11). */
+    suspend fun insertPromo(promo: Promo): Long =
+        insertPromoRecord(
+            promo.copy(
+                uuid = promo.uuid.ifBlank { SyncIds.recordUuid() },
+                at = System.currentTimeMillis(),
+                dirty = 1,
+            )
+        )
 
     @Update
-    suspend fun updatePromo(promo: Promo)
+    suspend fun updatePromoRecord(promo: Promo)
+
+    /** Writes a promo, keeping its uuid and re-stamping `at`/`dirty`. */
+    suspend fun updatePromo(promo: Promo) = updatePromoRecord(
+        promo.copy(at = System.currentTimeMillis(), dirty = 1)
+    )
 
     @Delete
-    suspend fun deletePromo(promo: Promo)
+    suspend fun deletePromoRecord(promo: Promo)
+
+    /** Deletes a promo and mirrors the delete into a tombstone in the same transaction (§7.1). */
+    @Transaction
+    suspend fun deletePromo(promo: Promo) {
+        writeTombstone(SyncKinds.PROMO, promo.uuid)
+        deletePromoRecord(promo)
+    }
 
     /**
      * Removes every reference to a category from the promos that target it.
      *
      * Called when a category is deleted. The promo is **disabled rather than deleted**: the
      * cashier wrote it, and silently vanishing a discount is worse than a promo that is visibly
-     * off and can be repointed at another category.
+     * off and can be repointed at another category. The touched rows are re-stamped dirty.
      */
-    @Query("UPDATE promos SET enabled = 0 WHERE categoryId = :categoryId")
-    suspend fun disablePromosForCategory(categoryId: Long)
+    @Query(
+        "UPDATE promos SET enabled = 0, at = :now, dirty = 1 WHERE categoryId = :categoryId"
+    )
+    suspend fun disablePromosForCategory(categoryId: Long, now: Long = System.currentTimeMillis())
 
 
     // ---- Categories --------------------------------------------------------
@@ -61,7 +86,16 @@ interface StockDao {
     suspend fun findCategoryByName(name: String): Category?
 
     @Insert
-    suspend fun insertCategory(category: Category): Long
+    suspend fun insertCategoryRecord(category: Category): Long
+
+    /** Creates a category, stamping its sync envelope (§6.11). */
+    suspend fun insertCategory(category: Category): Long = insertCategoryRecord(
+        category.copy(
+            uuid = category.uuid.ifBlank { SyncIds.recordUuid() },
+            at = System.currentTimeMillis(),
+            dirty = 1,
+        )
+    )
 
     /**
      * Renames a category in place.
@@ -71,13 +105,21 @@ interface StockDao {
      * `StockRepository.renameCategory` — so the constraint is a backstop, not the error path.
      *
      * The id is left alone, which is the whole point: products reference the category by id, so
-     * they follow the rename without being touched.
+     * they follow the rename without being touched. The rename re-stamps the row dirty.
      */
-    @Query("UPDATE categories SET name = :name WHERE id = :categoryId")
-    suspend fun renameCategoryRow(categoryId: Long, name: String)
+    @Query("UPDATE categories SET name = :name, at = :now, dirty = 1 WHERE id = :categoryId")
+    suspend fun renameCategoryRow(
+        categoryId: Long,
+        name: String,
+        now: Long = System.currentTimeMillis(),
+    )
 
-    @Query("UPDATE products SET categoryId = NULL WHERE categoryId = :categoryId")
-    suspend fun clearCategoryFromProducts(categoryId: Long)
+    /** Nulls the category on its products; those rows are real edits and are re-stamped. */
+    @Query("UPDATE products SET categoryId = NULL, at = :now, dirty = 1 WHERE categoryId = :categoryId")
+    suspend fun clearCategoryFromProducts(categoryId: Long, now: Long = System.currentTimeMillis())
+
+    @Query("SELECT uuid FROM categories WHERE id = :categoryId")
+    suspend fun findCategoryUuid(categoryId: Long): String?
 
     @Query("DELETE FROM categories WHERE id = :categoryId")
     suspend fun deleteCategoryRow(categoryId: Long)
@@ -86,12 +128,15 @@ interface StockDao {
      * Deletes a category, leaving its products in inventory as uncategorised.
      *
      * Deleting the products themselves would silently destroy stock records, so the references are
-     * nulled first and both steps run in one transaction.
+     * nulled first and both steps run in one transaction. The category itself is a synced row, so
+     * its uuid is mirrored into a tombstone before the row goes.
      */
     @Transaction
     suspend fun deleteCategory(categoryId: Long) {
-        clearCategoryFromProducts(categoryId)
-        disablePromosForCategory(categoryId)
+        val now = System.currentTimeMillis()
+        clearCategoryFromProducts(categoryId, now)
+        disablePromosForCategory(categoryId, now)
+        writeTombstone(SyncKinds.CATEGORY, findCategoryUuid(categoryId) ?: "", now)
         deleteCategoryRow(categoryId)
     }
 
@@ -111,16 +156,28 @@ interface StockDao {
     suspend fun findTagByName(name: String): Tag?
 
     @Insert
-    suspend fun insertTag(tag: Tag): Long
+    suspend fun insertTagRecord(tag: Tag): Long
+
+    /** Creates a tag, stamping its sync envelope (§6.11). */
+    suspend fun insertTag(tag: Tag): Long = insertTagRecord(
+        tag.copy(
+            uuid = tag.uuid.ifBlank { SyncIds.recordUuid() },
+            at = System.currentTimeMillis(),
+            dirty = 1,
+        )
+    )
 
     /**
      * Renames a tag in place, leaving its assignments alone.
      *
      * Same contract as [renameCategoryRow]: `name` is UNIQUE, so a clash throws and the caller is
-     * expected to have checked first.
+     * expected to have checked first. The rename re-stamps the tag dirty.
      */
-    @Query("UPDATE tags SET name = :name WHERE id = :tagId")
-    suspend fun renameTagRow(tagId: Long, name: String)
+    @Query("UPDATE tags SET name = :name, at = :now, dirty = 1 WHERE id = :tagId")
+    suspend fun renameTagRow(tagId: Long, name: String, now: Long = System.currentTimeMillis())
+
+    @Query("SELECT uuid FROM tags WHERE id = :tagId")
+    suspend fun findTagUuid(tagId: Long): String?
 
     @Query("DELETE FROM tags WHERE id = :tagId")
     suspend fun deleteTagRow(tagId: Long)
@@ -134,10 +191,12 @@ interface StockDao {
      * The products themselves are untouched — a tag is a label, not a container, so removing it
      * must never remove stock. The explicit `clearTagAssignments` is belt-and-braces: the foreign
      * key cascades, but relying on it would make the delete behave differently on a database built
-     * before the cascade existed.
+     * before the cascade existed. The tag is a synced row, so it gets a tombstone first.
      */
     @Transaction
     suspend fun deleteTag(tagId: Long) {
+        val now = System.currentTimeMillis()
+        writeTombstone(SyncKinds.TAG, findTagUuid(tagId) ?: "", now)
         clearTagAssignments(tagId)
         deleteTagRow(tagId)
     }
@@ -163,16 +222,26 @@ interface StockDao {
      *
      * Replace rather than diff: the editor submits the complete selection, and computing the delta
      * would mean reading the old set inside the transaction for no benefit. Both statements run
-     * together so no reader can observe a product that briefly has no tags at all.
+     * together so no reader can observe a product that briefly has no tags at all. The owning
+     * product is a synced record whose `tagUuids` just changed, so it is re-stamped dirty.
      */
     @Transaction
     suspend fun setTagsForProduct(productId: Long, tagIds: Collection<Long>) {
+        val productUuid = findById(productId)?.uuid.orEmpty()
+        val removed = if (productUuid.isBlank()) emptyList() else tagsForProduct(productId)
+            .filter { it.tagId !in tagIds }
+            .mapNotNull { link -> findTagUuid(link.tagId)?.takeIf { it.isNotBlank() }?.let { "$productUuid|$it" } }
         clearTagsForProduct(productId)
         // `distinct` guards the composite primary key: submitting the same id twice would abort
         // the transaction rather than silently de-duplicating.
         tagIds.distinct().forEach { tagId ->
             insertProductTag(ProductTag(productId = productId, tagId = tagId))
         }
+        /* A link has no row to update, so its removal is the one change a merge cannot infer from
+           the surviving set. Mirror it into a tombstone (the pair is the link's identity), which
+           hides it locally and becomes a delete request on a sub (docs/SYNC.md §6.14). */
+        removed.forEach { writeTombstone("productTag", it) }
+        stampProductEdited(productId)
     }
 
     @Query("SELECT * FROM products WHERE id = :id")
@@ -185,23 +254,96 @@ interface StockDao {
     suspend fun findById(id: Long): Product?
 
     @Insert
-    suspend fun insertProduct(product: Product): Long
+    suspend fun insertProductRecord(product: Product): Long
+
+    /**
+     * Creates a product, assigning a uuid if it has none and marking it dirty and now (§6.11).
+     * The uuid is generated here rather than in DDL because SQLite cannot call a UUID generator
+     * from a migration (docs/SYNC.md §3).
+     */
+    suspend fun insertProduct(product: Product): Long = insertProductRecord(
+        product.copy(
+            uuid = product.uuid.ifBlank { SyncIds.recordUuid() },
+            at = System.currentTimeMillis(),
+            dirty = 1,
+        )
+    )
 
     @Update
-    suspend fun updateProduct(product: Product)
+    suspend fun updateProductRecord(product: Product)
+
+    /**
+     * Writes a product, re-stamping only the side that actually changed.
+     *
+     * Catalogue and stock are separate facts about one row (docs/SYNC.md §6.11). Comparing the
+     * incoming row with the stored one here — inside the same transaction — means every existing
+     * caller keeps working unchanged while a quantity change sets `stockDirty` (and never mints a
+     * catalogue request on a sub), and a rename sets `dirty` (and never looks like a stock push).
+     */
+    @Transaction
+    suspend fun updateProduct(product: Product) {
+        val existing = findById(product.id)
+        val now = System.currentTimeMillis()
+        val catalogChanged = existing == null || existing.catalogPart() != product.catalogPart()
+        val stockChanged = existing == null || existing.quantity != product.quantity
+        updateProductRecord(
+            product.copy(
+                at = if (catalogChanged) now else product.at,
+                dirty = if (catalogChanged) 1 else product.dirty,
+                stockAt = if (stockChanged) now else product.stockAt,
+                stockDirty = if (stockChanged) 1 else product.stockDirty,
+                // A replaced photo has a new content hash; clear it so the sync pass re-hashes
+                // rather than publishing the old picture under the new file's name.
+                imageHash = if (existing != null && existing.imagePath != product.imagePath) "" else product.imageHash,
+            )
+        )
+    }
+
+    /** The row minus the fields that belong to the other side of the stock/catalogue split. */
+    private fun Product.catalogPart(): Product =
+        copy(quantity = 0, at = 0L, dirty = 0, stockSeq = 0L, stockAt = 0L, stockDirty = 0)
+
+    /** Marks a count change without touching the catalogue side (transfers, imports, tests). */
+    @Query("UPDATE products SET stockAt = :now, stockDirty = 1 WHERE id = :productId")
+    suspend fun stampProductStock(productId: Long, now: Long = System.currentTimeMillis())
+
+    /** Clears the stock flag for the uuids one successful push committed. */
+    @Query("UPDATE products SET stockDirty = 0, stockSeq = :seq WHERE uuid IN (:uuids)")
+    suspend fun clearProductsStockDirty(uuids: List<String>, seq: Long)
+
+    /** Marks the owning product dirty after a related write (tags, recipe) changed its record. */
+    @Query("UPDATE products SET at = :now, dirty = 1 WHERE id = :productId")
+    suspend fun stampProductEdited(productId: Long, now: Long = System.currentTimeMillis())
 
     @Delete
-    suspend fun deleteProduct(product: Product)
+    suspend fun deleteProductRecord(product: Product)
+
+    /**
+     * Deletes a product and mirrors the delete into a tombstone in the same transaction.
+     *
+     * The product is a synced row; a delete is the one change a merge cannot infer from the
+     * surviving rows, so its uuid is recorded in [SyncTombstone] before the row goes (§7.1). A row
+     * that never acquired a uuid has nothing to record.
+     */
+    @Transaction
+    suspend fun deleteProduct(product: Product) {
+        writeTombstone(SyncKinds.PRODUCT, product.uuid)
+        deleteProductRecord(product)
+    }
 
     /**
      * Stars or unstars a product.
      *
      * A targeted `UPDATE` rather than the `@Update`-of-a-copied-row pattern used elsewhere, because
      * those are read-modify-write and this is a single column: restocking from one screen while
-     * starring from another would otherwise silently revert whichever write landed second.
+     * starring from another would otherwise silently revert whichever write landed second. The
+     * row is a synced record, so the query stamps `at`/`dirty` too.
      */
-    @Query("UPDATE products SET favourite = :favourite WHERE id = :id")
-    suspend fun setFavourite(id: Long, favourite: Boolean)
+    @Query("UPDATE products SET favourite = :favourite, at = :now, dirty = 1 WHERE id = :id")
+    suspend fun setFavouriteRow(id: Long, favourite: Boolean, now: Long)
+
+    suspend fun setFavourite(id: Long, favourite: Boolean) =
+        setFavouriteRow(id, favourite, System.currentTimeMillis())
 
     @Query("SELECT * FROM sales ORDER BY soldAt DESC")
     fun observeSales(): Flow<List<Sale>>
@@ -219,7 +361,16 @@ interface StockDao {
     fun observeOrderLines(): Flow<List<Sale>>
 
     @Insert
-    suspend fun insertOrder(order: SaleOrder)
+    suspend fun insertOrderRecord(order: SaleOrder)
+
+    /** Creates an order, stamping its sync envelope. Orders are append-only (§6.6). */
+    suspend fun insertOrder(order: SaleOrder) = insertOrderRecord(
+        order.copy(
+            uuid = order.uuid.ifBlank { SyncIds.recordUuid() },
+            at = System.currentTimeMillis(),
+            dirty = 1,
+        )
+    )
 
     @Query("SELECT * FROM sale_orders WHERE orderId = :orderId")
     suspend fun findOrder(orderId: String): SaleOrder?
@@ -228,7 +379,16 @@ interface StockDao {
     fun observeRecentSales(limit: Int): Flow<List<Sale>>
 
     @Insert
-    suspend fun insertSale(sale: Sale): Long
+    suspend fun insertSaleRecord(sale: Sale): Long
+
+    /** Creates a sale line, stamping its sync envelope. Sale lines are append-only (§6.6). */
+    suspend fun insertSale(sale: Sale): Long = insertSaleRecord(
+        sale.copy(
+            uuid = sale.uuid.ifBlank { SyncIds.recordUuid() },
+            at = System.currentTimeMillis(),
+            dirty = 1,
+        )
+    )
 
     @Query("SELECT * FROM sales WHERE id = :id")
     suspend fun findSale(id: Long): Sale?
@@ -237,7 +397,27 @@ interface StockDao {
     suspend fun findSalesForOrder(orderId: String): List<Sale>
 
     @Delete
-    suspend fun deleteSale(sale: Sale)
+    suspend fun deleteSaleRecord(sale: Sale)
+
+    /**
+     * Drops a sale line.
+     *
+     * Deleting a synced row is mirrored into a tombstone in the same transaction (§7.1). Cancelling
+     * a whole order additionally tombstones the [SaleOrder], which is what hides the ledger entry
+     * everywhere (§6.6: a cancelled order is hidden by an order tombstone).
+     */
+    @Transaction
+    suspend fun deleteSale(sale: Sale) {
+        writeTombstone(SyncKinds.SALE, sale.uuid)
+        deleteSaleRecord(sale)
+    }
+
+    /** Deletes an order header and mirrors the cancellation into an `order` tombstone. */
+    @Transaction
+    suspend fun deleteOrder(order: SaleOrder) {
+        writeTombstone(SyncKinds.ORDER, order.uuid)
+        deleteOrderRecord(order)
+    }
 
     /**
      * Decrements the product's stock and records the sale atomically, so inventory and the
@@ -301,6 +481,9 @@ interface StockDao {
     /**
      * Voids every line of a cart sale at once and restores all its stock, so a refunded order
      * doesn't leave orphaned lines or half-restored inventory.
+     *
+     * The cancellation is a deletion of a synced [SaleOrder], so the order's uuid is mirrored into
+     * a tombstone before its rows go (§1, §6.4: an `order` delete is any device's to make).
      */
     @Transaction
     suspend fun cancelOrder(orderId: String): Int {
@@ -311,12 +494,15 @@ interface StockDao {
                 updateProduct(product.copy(quantity = product.quantity + line.quantity))
             }
         }
-        findOrder(orderId)?.let { deleteOrder(it) }
+        findOrder(orderId)?.let { order ->
+            writeTombstone(SyncKinds.ORDER, order.uuid)
+            deleteOrderRecord(order)
+        }
         return lines.size
     }
 
     @Delete
-    suspend fun deleteOrder(order: SaleOrder)
+    suspend fun deleteOrderRecord(order: SaleOrder)
 
     // ---- Providers ---------------------------------------------------------
 
@@ -344,13 +530,37 @@ interface StockDao {
     suspend fun findProviderByName(name: String): Provider?
 
     @Insert
-    suspend fun insertProvider(provider: Provider): Long
+    suspend fun insertProviderRecord(provider: Provider): Long
+
+    /** Creates a provider, stamping its sync envelope (§6.11). */
+    suspend fun insertProvider(provider: Provider): Long = insertProviderRecord(
+        provider.copy(
+            uuid = provider.uuid.ifBlank { SyncIds.recordUuid() },
+            at = System.currentTimeMillis(),
+            dirty = 1,
+        )
+    )
 
     @Update
-    suspend fun updateProvider(provider: Provider)
+    suspend fun updateProviderRecord(provider: Provider)
 
-    @Query("UPDATE material_entries SET providerId = NULL WHERE providerId = :providerId")
-    suspend fun clearProviderFromEntries(providerId: Long)
+    /** Writes a provider, keeping its uuid and re-stamping `at`/`dirty`. */
+    suspend fun updateProvider(provider: Provider) = updateProviderRecord(
+        provider.copy(at = System.currentTimeMillis(), dirty = 1)
+    )
+
+    /** Nulls the provider on its purchases; those rows are real edits and are re-stamped. */
+    @Query(
+        "UPDATE material_entries SET providerId = NULL, at = :now, dirty = 1 " +
+            "WHERE providerId = :providerId"
+    )
+    suspend fun clearProviderFromEntries(
+        providerId: Long,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query("SELECT uuid FROM providers WHERE id = :providerId")
+    suspend fun findProviderUuid(providerId: Long): String?
 
     @Query("DELETE FROM providers WHERE id = :providerId")
     suspend fun deleteProviderRow(providerId: Long)
@@ -360,11 +570,14 @@ interface StockDao {
      *
      * The explicit `providerId = NULL` is belt-and-braces on top of the foreign key: it keeps the
      * behaviour identical on a database created before the cascade existed, and the name
-     * snapshotted on each entry is what the UI actually shows.
+     * snapshotted on each entry is what the UI actually shows. The provider is a synced row and
+     * gets a tombstone before it goes.
      */
     @Transaction
     suspend fun deleteProvider(providerId: Long) {
-        clearProviderFromEntries(providerId)
+        val now = System.currentTimeMillis()
+        clearProviderFromEntries(providerId, now)
+        writeTombstone(SyncKinds.PROVIDER, findProviderUuid(providerId) ?: "", now)
         deleteProviderRow(providerId)
     }
 
@@ -401,16 +614,40 @@ interface StockDao {
     suspend fun findMaterialByName(name: String): Material?
 
     @Insert
-    suspend fun insertMaterial(material: Material): Long
+    suspend fun insertMaterialRecord(material: Material): Long
+
+    /** Creates a material, stamping its sync envelope (§6.11). */
+    suspend fun insertMaterial(material: Material): Long = insertMaterialRecord(
+        material.copy(
+            uuid = material.uuid.ifBlank { SyncIds.recordUuid() },
+            at = System.currentTimeMillis(),
+            dirty = 1,
+        )
+    )
 
     @Update
-    suspend fun updateMaterial(material: Material)
+    suspend fun updateMaterialRecord(material: Material)
 
-    @Query("UPDATE materials SET stock = :stock WHERE id = :materialId")
-    suspend fun setMaterialStock(materialId: Long, stock: Int)
+    /** Writes a material, keeping its uuid and re-stamping `at`/`dirty`. */
+    suspend fun updateMaterial(material: Material) = updateMaterialRecord(
+        material.copy(at = System.currentTimeMillis(), dirty = 1)
+    )
+
+    /**
+     * Sets a material's stock directly. A stock correction is a real edit to a synced record, so
+     * the query stamps `at`/`dirty`.
+     */
+    @Query("UPDATE materials SET stock = :stock, at = :now, dirty = 1 WHERE id = :materialId")
+    suspend fun setMaterialStockRow(materialId: Long, stock: Int, now: Long)
+
+    suspend fun setMaterialStock(materialId: Long, stock: Int) =
+        setMaterialStockRow(materialId, stock, System.currentTimeMillis())
 
     @Query("UPDATE material_entry_lines SET materialId = NULL WHERE materialId = :materialId")
     suspend fun clearMaterialFromEntryLines(materialId: Long)
+
+    @Query("SELECT uuid FROM materials WHERE id = :materialId")
+    suspend fun findMaterialUuid(materialId: Long): String?
 
     @Query("DELETE FROM materials WHERE id = :materialId")
     suspend fun deleteMaterialRow(materialId: Long)
@@ -418,7 +655,9 @@ interface StockDao {
     /** Deletes a material but keeps the name and unit snapshotted on past purchase lines. */
     @Transaction
     suspend fun deleteMaterial(materialId: Long) {
+        val now = System.currentTimeMillis()
         clearMaterialFromEntryLines(materialId)
+        writeTombstone(SyncKinds.MATERIAL, findMaterialUuid(materialId) ?: "", now)
         deleteMaterialRow(materialId)
     }
 
@@ -433,6 +672,92 @@ interface StockDao {
         """
     )
     suspend fun lastUnitCost(materialId: Long): Long?
+
+    // ---- Product recipes ---------------------------------------------------
+    //
+    // Which materials a product is made from. Purely a costing model: nothing here changes stock
+    // when a product is sold, and the cost of each line is derived at read time from the material's
+    // most recent purchase rather than stored, so deleting or backdating an entry can never leave a
+    // stale cost behind on a product.
+
+    /**
+     * A product's recipe with each line's current derived unit cost.
+     *
+     * The subquery repeats the ordering used by [observeMaterials] — newest `purchasedAt` first,
+     * then newest line — so a backdated purchase does not silently become "the latest price".
+     */
+    @Query(
+        """
+        SELECT pm.*,
+               (SELECT l.unitCostCents
+                FROM material_entry_lines l
+                INNER JOIN material_entries e ON e.entryId = l.entryId
+                WHERE l.materialId = pm.materialId
+                ORDER BY e.purchasedAt DESC, l.id DESC
+                LIMIT 1) AS lastUnitCostCents
+        FROM product_materials pm
+        WHERE pm.productId = :productId
+        ORDER BY pm.id ASC
+        """
+    )
+    fun observeRecipe(productId: Long): Flow<List<ProductRecipeLine>>
+
+    /**
+     * Every recipe line in the shop, with its derived unit cost.
+     *
+     * One flow rather than one per product: the editor needs a single product's recipe while the
+     * inventory list may want the cost of many, and a shop has tens of recipes, not thousands. The
+     * caller groups by [ProductMaterial.productId].
+     */
+    @Query(
+        """
+        SELECT pm.*,
+               (SELECT l.unitCostCents
+                FROM material_entry_lines l
+                INNER JOIN material_entries e ON e.entryId = l.entryId
+                WHERE l.materialId = pm.materialId
+                ORDER BY e.purchasedAt DESC, l.id DESC
+                LIMIT 1) AS lastUnitCostCents
+        FROM product_materials pm
+        ORDER BY pm.productId ASC, pm.id ASC
+        """
+    )
+    fun observeAllRecipes(): Flow<List<ProductRecipeLine>>
+
+    @Query("SELECT * FROM product_materials ORDER BY productId ASC, id ASC")
+    suspend fun snapshotProductMaterials(): List<ProductMaterial>
+
+    @Query("DELETE FROM product_materials WHERE productId = :productId")
+    suspend fun clearRecipeForProduct(productId: Long)
+
+    @Insert
+    suspend fun insertProductMaterialRecord(line: ProductMaterial): Long
+
+    /** Creates a recipe line, stamping its sync envelope (§6.11). */
+    suspend fun insertProductMaterial(line: ProductMaterial): Long = insertProductMaterialRecord(
+        line.copy(
+            uuid = line.uuid.ifBlank { SyncIds.recordUuid() },
+            at = System.currentTimeMillis(),
+            dirty = 1,
+        )
+    )
+
+    /**
+     * Replaces a product's whole recipe in one transaction.
+     *
+     * Replace rather than diff, matching [setTagsForProduct]: the editor submits the complete
+     * recipe, so there is no stale row to reconcile. Running both statements together means no
+     * reader can observe a product that briefly has no recipe and therefore no cost. Recipes travel
+     * inside the product record (§5), so the owning product is re-stamped dirty with its new lines.
+     */
+    @Transaction
+    suspend fun setRecipeForProduct(productId: Long, lines: List<ProductMaterial>) {
+        clearRecipeForProduct(productId)
+        // Ids are ignored on insert: these are rows the editor built, not stored ones, and letting
+        // a stale id through would collide with the autoincrement primary key.
+        lines.forEach { insertProductMaterial(it.copy(id = 0L, productId = productId)) }
+        stampProductEdited(productId)
+    }
 
     // ---- Material entries --------------------------------------------------
 
@@ -473,16 +798,38 @@ interface StockDao {
     suspend fun snapshotMaterialEntryLines(): List<MaterialEntryLine>
 
     @Insert
-    suspend fun insertMaterialEntry(entry: MaterialEntry)
+    suspend fun insertMaterialEntryRecord(entry: MaterialEntry)
+
+    /** Creates a purchase, stamping its sync envelope. The uuid is assigned even though the
+     * business key is [MaterialEntry.entryId], because two devices can mint the same entryId. */
+    suspend fun insertMaterialEntry(entry: MaterialEntry) = insertMaterialEntryRecord(
+        entry.copy(
+            uuid = entry.uuid.ifBlank { SyncIds.recordUuid() },
+            at = System.currentTimeMillis(),
+            dirty = 1,
+        )
+    )
 
     @Insert
-    suspend fun insertMaterialEntryLine(line: MaterialEntryLine): Long
+    suspend fun insertMaterialEntryLineRecord(line: MaterialEntryLine): Long
+
+    /** Creates a purchase line, stamping its sync envelope (§6.11). */
+    suspend fun insertMaterialEntryLine(line: MaterialEntryLine): Long = insertMaterialEntryLineRecord(
+        line.copy(
+            uuid = line.uuid.ifBlank { SyncIds.recordUuid() },
+            at = System.currentTimeMillis(),
+            dirty = 1,
+        )
+    )
 
     @Query("DELETE FROM material_entry_lines WHERE entryId = :entryId")
     suspend fun deleteMaterialEntryLines(entryId: String)
 
-    @Query("DELETE FROM material_entries WHERE entryId = :entryId")
-    suspend fun deleteMaterialEntryRow(entryId: String)
+    @Query("DELETE FROM material_entry_lines WHERE uuid = :uuid")
+    suspend fun deleteMaterialEntryLineByUuid(uuid: String)
+
+    @Delete
+    suspend fun deleteMaterialEntryRecord(entry: MaterialEntry)
 
     /**
      * Records one purchase and increases each material's stock, all-or-nothing.
@@ -517,6 +864,11 @@ interface StockDao {
                     quantity = line.quantity,
                     unitCostCents = line.unitCostCents,
                 )
+            }
+            if (line.unitCostCents != 0L &&
+                line.quantity.toLong() > Long.MAX_VALUE / line.unitCostCents
+            ) {
+                return RecordEntryResult.TotalTooLarge
             }
             if (line.unitCostCents != 0L &&
                 line.quantity.toLong() > Long.MAX_VALUE / line.unitCostCents
@@ -569,7 +921,8 @@ interface StockDao {
      *
      * Blocked when a material no longer holds enough units, because that purchase has already been
      * consumed. Nothing is written in that case — not even the lines — so the user can retry after
-     * correcting the stock.
+     * correcting the stock. A successful delete mirrors the purchase uuid into a tombstone, since a
+     * material entry is a synced row.
      */
     @Transaction
     suspend fun deleteMaterialEntry(entryId: String): DeleteEntryResult {
@@ -598,8 +951,317 @@ interface StockDao {
             updateMaterial(material.copy(stock = material.stock - requested))
         }
         deleteMaterialEntryLines(entryId)
-        deleteMaterialEntryRow(entryId)
+        writeTombstone(SyncKinds.MATERIAL_ENTRY, entry.uuid)
+        deleteMaterialEntryRecord(entry)
         return DeleteEntryResult.Success(entry)
+    }
+
+    // ---- Sync envelope helpers --------------------------------------------
+
+    /**
+     * Records a synced row's deletion in [SyncTombstone] so it flows up to the hub.
+     *
+     * A row that has not acquired a uuid yet (a legacy row the backfill has not reached) has no
+     * global identity to tombstone, so the write is skipped. Uses `dirty = 1` and `seq = 0`: the
+     * delete is unsent work the engine will carry in its next rev (§7.1). `INSERT OR REPLACE` keeps
+     * it idempotent — deleting the same uuid twice does not abort the surrounding transaction.
+     */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTombstone(tombstone: SyncTombstone)
+
+    private suspend fun writeTombstone(kind: String, uuid: String, at: Long) {
+        if (uuid.isBlank()) return
+        insertTombstone(
+            SyncTombstone(
+                kind = kind,
+                uuid = uuid,
+                at = at,
+                seq = 0L,
+                reason = "deleted",
+                dirty = 1,
+            )
+        )
+    }
+
+    private suspend fun writeTombstone(kind: String, uuid: String) =
+        writeTombstone(kind, uuid, System.currentTimeMillis())
+
+    // ---- Sync tables: tombstones, stock, requests, locations --------------
+
+    @Query("SELECT * FROM sync_tombstones ORDER BY kind ASC, at ASC")
+    fun observeTombstones(): Flow<List<SyncTombstone>>
+
+    @Query("SELECT * FROM sync_tombstones")
+    suspend fun getTombstones(): List<SyncTombstone>
+
+    @Query("DELETE FROM sync_tombstones WHERE at < :at")
+    suspend fun deleteTombstonesOlderThan(at: Long)
+
+    @Query("SELECT * FROM location_stock ORDER BY productUuid ASC, locationId ASC")
+    fun observeLocationStock(): Flow<List<LocationStock>>
+
+    @Query("SELECT * FROM location_stock")
+    suspend fun getLocationStock(): List<LocationStock>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLocationStock(rows: List<LocationStock>)
+
+    @Query("DELETE FROM location_stock WHERE locationId = :locationId")
+    suspend fun deleteLocationStockFor(locationId: String)
+
+    @Query("SELECT * FROM sync_requests ORDER BY at DESC, uuid ASC")
+    fun observeRequests(): Flow<List<SyncRequest>>
+
+    @Query("SELECT * FROM sync_requests")
+    suspend fun getRequests(): List<SyncRequest>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRequest(request: SyncRequest)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRequests(requests: List<SyncRequest>)
+
+    @Query("UPDATE sync_requests SET resolved = :resolved WHERE uuid = :uuid")
+    suspend fun markRequestResolved(uuid: String, resolved: Int)
+
+    @Query("SELECT * FROM sync_locations ORDER BY locationId ASC")
+    fun observeSyncLocations(): Flow<List<SyncLocation>>
+
+    @Query("SELECT * FROM sync_locations")
+    suspend fun getAllSyncLocations(): List<SyncLocation>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSyncLocations(locations: List<SyncLocation>)
+
+    @Query("DELETE FROM sync_locations")
+    suspend fun clearSyncLocations()
+
+    // ---- Change tracking, per synced table (docs/SYNC.md §7.1) ------------
+    //
+    // The engine asks three things of each table: which rows still have no uuid (the backfill),
+    // which are dirty since the last commit (the collector), and how to clear dirty after a
+    // successful push. The deletes are keyed by uuid, not the device-local id, because a row can be
+    // moved or renumbered by a restore but its uuid is stable across it. Each set is explicit per
+    // table rather than a generic stringly-typed query, matching the rest of this DAO.
+
+    @Query("SELECT * FROM products WHERE uuid = '' ORDER BY id ASC")
+    suspend fun getProductsMissingUuid(): List<Product>
+
+    /**
+     * How many synced rows still have no uuid, across every table, in one read.
+     *
+     * The cheap guard [com.example.stockapplication.data.StockRepository.assignMissingUuids] checks
+     * before doing any work: on the 99% of launches where nothing is missing this returns 0 without
+     * touching a single row, so the one-off migration cost is paid once, on the first launch after
+     * upgrade (docs/SYNC.md §3).
+     */
+    @Query(
+        """
+        SELECT (SELECT COUNT(*) FROM products WHERE uuid = '')
+             + (SELECT COUNT(*) FROM categories WHERE uuid = '')
+             + (SELECT COUNT(*) FROM tags WHERE uuid = '')
+             + (SELECT COUNT(*) FROM promos WHERE uuid = '')
+             + (SELECT COUNT(*) FROM providers WHERE uuid = '')
+             + (SELECT COUNT(*) FROM materials WHERE uuid = '')
+             + (SELECT COUNT(*) FROM material_entries WHERE uuid = '')
+             + (SELECT COUNT(*) FROM product_materials WHERE uuid = '')
+             + (SELECT COUNT(*) FROM material_entry_lines WHERE uuid = '')
+             + (SELECT COUNT(*) FROM sales WHERE uuid = '')
+             + (SELECT COUNT(*) FROM sale_orders WHERE uuid = '')
+        """
+    )
+    suspend fun countRowsMissingUuid(): Int
+
+    @Query("SELECT * FROM products WHERE dirty = 1")
+    suspend fun getDirtyProducts(): List<Product>
+
+    @Query("UPDATE products SET dirty = 0 WHERE uuid IN (:uuids)")
+    suspend fun clearProductsDirty(uuids: List<String>)
+
+    @Query("SELECT * FROM categories WHERE uuid = '' ORDER BY id ASC")
+    suspend fun getCategoriesMissingUuid(): List<Category>
+
+    @Query("SELECT * FROM categories WHERE dirty = 1")
+    suspend fun getDirtyCategories(): List<Category>
+
+    @Query("UPDATE categories SET dirty = 0 WHERE uuid IN (:uuids)")
+    suspend fun clearCategoriesDirty(uuids: List<String>)
+
+    @Query("SELECT * FROM tags WHERE uuid = '' ORDER BY id ASC")
+    suspend fun getTagsMissingUuid(): List<Tag>
+
+    @Query("SELECT * FROM tags WHERE dirty = 1")
+    suspend fun getDirtyTags(): List<Tag>
+
+    @Query("UPDATE tags SET dirty = 0 WHERE uuid IN (:uuids)")
+    suspend fun clearTagsDirty(uuids: List<String>)
+
+    @Query("SELECT * FROM promos WHERE uuid = '' ORDER BY id ASC")
+    suspend fun getPromosMissingUuid(): List<Promo>
+
+    @Query("SELECT * FROM promos WHERE dirty = 1")
+    suspend fun getDirtyPromos(): List<Promo>
+
+    @Query("UPDATE promos SET dirty = 0 WHERE uuid IN (:uuids)")
+    suspend fun clearPromosDirty(uuids: List<String>)
+
+    @Query("SELECT * FROM providers WHERE uuid = '' ORDER BY id ASC")
+    suspend fun getProvidersMissingUuid(): List<Provider>
+
+    @Query("SELECT * FROM providers WHERE dirty = 1")
+    suspend fun getDirtyProviders(): List<Provider>
+
+    @Query("UPDATE providers SET dirty = 0 WHERE uuid IN (:uuids)")
+    suspend fun clearProvidersDirty(uuids: List<String>)
+
+    @Query("SELECT * FROM materials WHERE uuid = '' ORDER BY id ASC")
+    suspend fun getMaterialsMissingUuid(): List<Material>
+
+    @Query("SELECT * FROM materials WHERE dirty = 1")
+    suspend fun getDirtyMaterials(): List<Material>
+
+    @Query("UPDATE materials SET dirty = 0 WHERE uuid IN (:uuids)")
+    suspend fun clearMaterialsDirty(uuids: List<String>)
+
+    @Query("SELECT * FROM material_entries WHERE uuid = '' ORDER BY purchasedAt ASC, entryId ASC")
+    suspend fun getMaterialEntriesMissingUuid(): List<MaterialEntry>
+
+    @Query("SELECT * FROM material_entries WHERE dirty = 1")
+    suspend fun getDirtyMaterialEntries(): List<MaterialEntry>
+
+    @Query("UPDATE material_entries SET dirty = 0 WHERE uuid IN (:uuids)")
+    suspend fun clearMaterialEntriesDirty(uuids: List<String>)
+
+    @Query("SELECT * FROM product_materials WHERE uuid = '' ORDER BY productId ASC, id ASC")
+    suspend fun getProductMaterialsMissingUuid(): List<ProductMaterial>
+
+    @Query("SELECT * FROM product_materials WHERE dirty = 1")
+    suspend fun getDirtyProductMaterials(): List<ProductMaterial>
+
+    @Query("UPDATE product_materials SET dirty = 0 WHERE uuid IN (:uuids)")
+    suspend fun clearProductMaterialsDirty(uuids: List<String>)
+
+    @Query("SELECT * FROM material_entry_lines WHERE uuid = '' ORDER BY entryId ASC, id ASC")
+    suspend fun getMaterialEntryLinesMissingUuid(): List<MaterialEntryLine>
+
+    @Query("SELECT * FROM material_entry_lines WHERE dirty = 1")
+    suspend fun getDirtyMaterialEntryLines(): List<MaterialEntryLine>
+
+    @Query("UPDATE material_entry_lines SET dirty = 0 WHERE uuid IN (:uuids)")
+    suspend fun clearMaterialEntryLinesDirty(uuids: List<String>)
+
+    @Query("SELECT * FROM sales WHERE uuid = '' ORDER BY id ASC")
+    suspend fun getSalesMissingUuid(): List<Sale>
+
+    @Query("SELECT * FROM sales WHERE dirty = 1")
+    suspend fun getDirtySales(): List<Sale>
+
+    @Query("UPDATE sales SET dirty = 0 WHERE uuid IN (:uuids)")
+    suspend fun clearSalesDirty(uuids: List<String>)
+
+    @Query("SELECT * FROM sale_orders WHERE uuid = '' ORDER BY soldAt ASC, orderId ASC")
+    suspend fun getSaleOrdersMissingUuid(): List<SaleOrder>
+
+    @Query("SELECT * FROM sale_orders WHERE dirty = 1")
+    suspend fun getDirtySaleOrders(): List<SaleOrder>
+
+    @Query("UPDATE sale_orders SET dirty = 0 WHERE uuid IN (:uuids)")
+    suspend fun clearSaleOrdersDirty(uuids: List<String>)
+
+    /**
+     * Clears `dirty` on exactly the listed uuids in one table.
+     *
+     * Dispatches to the per-table queries above; the `table` name is the Room table name. A push
+     * clears only what it actually committed (§7.1), by uuid rather than by id so a row that a
+     * restore renumbered is still matched.
+     */
+    @Transaction
+    suspend fun clearDirty(table: String, uuids: List<String>) {
+        if (uuids.isEmpty()) return
+        when (table) {
+            "products" -> clearProductsDirty(uuids)
+            "categories" -> clearCategoriesDirty(uuids)
+            "tags" -> clearTagsDirty(uuids)
+            "promos" -> clearPromosDirty(uuids)
+            "providers" -> clearProvidersDirty(uuids)
+            "materials" -> clearMaterialsDirty(uuids)
+            "material_entries" -> clearMaterialEntriesDirty(uuids)
+            "product_materials" -> clearProductMaterialsDirty(uuids)
+            "material_entry_lines" -> clearMaterialEntryLinesDirty(uuids)
+            "sales" -> clearSalesDirty(uuids)
+            "sale_orders" -> clearSaleOrdersDirty(uuids)
+        }
+    }
+
+    /**
+     * Deletes one synced row by its global uuid and mirrors the delete into a tombstone.
+     *
+     * The engine's local write-back runs against uuids (the ids the hub speaks), not the
+     * device-local integers, so this is the delete the merge path uses. Unknown uuids are a no-op
+     * except for the tombstone, which is still correct: a delete for something not held locally
+     * should not resurrect it on a later pull.
+     */
+    @Transaction
+    suspend fun deleteByUuid(table: String, uuid: String) {
+        val kind = tombstoneKind(table) ?: return
+        writeTombstone(kind, uuid)
+        when (table) {
+            "products" -> deleteProductByUuid(uuid)
+            "categories" -> deleteCategoryByUuid(uuid)
+            "tags" -> deleteTagByUuid(uuid)
+            "promos" -> deletePromoByUuid(uuid)
+            "providers" -> deleteProviderByUuid(uuid)
+            "materials" -> deleteMaterialByUuid(uuid)
+            "material_entries" -> deleteMaterialEntryByUuid(uuid)
+            "product_materials" -> deleteProductMaterialByUuid(uuid)
+            "sales" -> deleteSaleByUuid(uuid)
+            "sale_orders" -> deleteSaleOrderByUuid(uuid)
+        }
+    }
+
+    @Query("DELETE FROM products WHERE uuid = :uuid")
+    suspend fun deleteProductByUuid(uuid: String)
+
+    @Query("DELETE FROM categories WHERE uuid = :uuid")
+    suspend fun deleteCategoryByUuid(uuid: String)
+
+    @Query("DELETE FROM tags WHERE uuid = :uuid")
+    suspend fun deleteTagByUuid(uuid: String)
+
+    @Query("DELETE FROM promos WHERE uuid = :uuid")
+    suspend fun deletePromoByUuid(uuid: String)
+
+    @Query("DELETE FROM providers WHERE uuid = :uuid")
+    suspend fun deleteProviderByUuid(uuid: String)
+
+    @Query("DELETE FROM materials WHERE uuid = :uuid")
+    suspend fun deleteMaterialByUuid(uuid: String)
+
+    @Query("DELETE FROM material_entries WHERE uuid = :uuid")
+    suspend fun deleteMaterialEntryByUuid(uuid: String)
+
+    @Query("DELETE FROM product_materials WHERE uuid = :uuid")
+    suspend fun deleteProductMaterialByUuid(uuid: String)
+
+    @Query("DELETE FROM sales WHERE uuid = :uuid")
+    suspend fun deleteSaleByUuid(uuid: String)
+
+    @Query("DELETE FROM sale_orders WHERE uuid = :uuid")
+    suspend fun deleteSaleOrderByUuid(uuid: String)
+
+    /** The tombstone kind for a table, or null when the table holds no synced rows. */
+    private fun tombstoneKind(table: String): String? = when (table) {
+        "products" -> SyncKinds.PRODUCT
+        "categories" -> SyncKinds.CATEGORY
+        "tags" -> SyncKinds.TAG
+        "promos" -> SyncKinds.PROMO
+        "providers" -> SyncKinds.PROVIDER
+        "materials" -> SyncKinds.MATERIAL
+        "material_entries" -> SyncKinds.MATERIAL_ENTRY
+        "product_materials" -> SyncKinds.PRODUCT_MATERIAL
+        "sales" -> SyncKinds.SALE
+        "sale_orders" -> SyncKinds.ORDER
+        else -> null
     }
 
     // ---- Full snapshot (JSON backup) ---------------------------------------
@@ -625,6 +1287,9 @@ interface StockDao {
      *
      * Sale rows carry an empty `orderId` when they predate carts; they are split out here rather
      * than filtered in the exporter, so the split can be unit-tested directly.
+     *
+     * The sync tables ride along so a backup is a complete statement of the shop, including work
+     * the device has not yet pushed.
      *
      * @param appVersionName recorded for support/debugging only — a reader must never branch on it.
      * @param includePromos when true the promo rules are included, so a restore re-arms the
@@ -659,6 +1324,11 @@ interface StockDao {
             materials = snapshotMaterials(),
             materialEntries = snapshotMaterialEntries(),
             materialEntryLines = snapshotMaterialEntryLines(),
+            productMaterials = snapshotProductMaterials(),
+            syncTombstones = getTombstones(),
+            locationStock = getLocationStock(),
+            syncRequests = getRequests(),
+            syncLocations = getAllSyncLocations(),
         )
     }
 
@@ -676,8 +1346,12 @@ interface StockDao {
      * no-op rather than a duplicate ledger.
      *
      * A line whose product was not in the file (deleted before the export, or skipped as a
-     * duplicate) cannot be inserted: `sales.productId` is a foreign key. Those lines are dropped
+     * duplicate) cannot be inserted: `sales[].productId` is a foreign key. Those lines are dropped
      * and counted in [ImportResult.orphanedLines] instead of failing the whole restore.
+     *
+     * Restored records keep the file's `uuid`/`at` and are marked `dirty = 1`: a backup import is an
+     * explicit statement that this is the shop's data, so it must be offered to the hub even
+     * against a device that had never seen it (docs/SYNC.md §7.1).
      *
      * @param contents the parsed document, see [JsonImport.readBackup].
      * @param replace when true the four tables are emptied first, so the database ends up exactly
@@ -691,6 +1365,7 @@ interface StockDao {
             // materials and providers — the cascades would handle it, but clearing in dependency
             // order keeps the statements honest on a database built before the cascade existed.
             clearAllProductTags()
+            clearAllProductMaterials()
             clearAllSales()
             clearAllOrders()
             clearAllProducts()
@@ -701,6 +1376,10 @@ interface StockDao {
             clearAllMaterials()
             clearAllProviders()
             clearAllPromos()
+            clearAllTombstones()
+            clearAllLocationStock()
+            clearAllSyncRequests()
+            clearSyncLocations()
         }
 
         var categoriesAdded = 0
@@ -709,7 +1388,13 @@ interface StockDao {
             // Re-use a category of the same name (it is unique in the table) rather than
             // dropping the row or creating a near-duplicate.
             val id = findCategoryByName(category.name)?.id
-                ?: insertCategory(Category(name = category.name)).also { categoriesAdded++ }
+                ?: insertCategoryRecord(
+                    category.copy(
+                        id = 0L,
+                        uuid = category.uuid.ifBlank { SyncIds.recordUuid() },
+                        dirty = 1,
+                    )
+                ).also { categoriesAdded++ }
             categoryIds[category.id] = id
         }
 
@@ -721,22 +1406,29 @@ interface StockDao {
             if (existing != null) {
                 // Restoring must not resurrect stock that was already sold on this device after
                 // the backup was taken, so quantity is only overwritten when replacing outright.
-                updateProduct(
+                updateProductRecord(
                     existing.copy(
                         name = product.name,
                         priceCents = product.priceCents,
                         quantity = if (replace) product.quantity else existing.quantity,
                         categoryId = product.categoryId?.let { categoryIds[it] } ?: existing.categoryId,
                         imagePath = product.imagePath ?: existing.imagePath,
+                        // Keep the row's own uuid unless the file carries a better one; a backup
+                        // import is an explicit statement, so it goes out dirty.
+                        uuid = product.uuid.ifBlank { existing.uuid.ifBlank { SyncIds.recordUuid() } },
+                        at = product.at,
+                        dirty = 1,
                     )
                 )
                 productIds[product.id] = existing.id
                 productsUpdated++
             } else {
-                val id = insertProduct(
+                val id = insertProductRecord(
                     product.copy(
                         id = 0L,
                         categoryId = product.categoryId?.let { categoryIds[it] },
+                        uuid = product.uuid.ifBlank { SyncIds.recordUuid() },
+                        dirty = 1,
                     )
                 )
                 productIds[product.id] = id
@@ -768,9 +1460,11 @@ interface StockDao {
                 } else {
                     ""
                 },
+                uuid = promo.uuid.ifBlank { SyncIds.recordUuid() },
+                dirty = 1,
             )
             if (!existingPromoKeys.add(restored.importKey())) continue
-            insertPromo(restored)
+            insertPromoRecord(restored)
             promosAdded++
         }
 
@@ -780,7 +1474,9 @@ interface StockDao {
         // failing on the UNIQUE index.
         val tagIds = HashMap<Long, Long>()
         for (tag in contents.tags) {
-            val id = findTagByName(tag.name)?.id ?: insertTag(Tag(name = tag.name))
+            val existing = findTagByName(tag.name)
+            val id = existing?.id
+                ?: insertTagRecord(tag.copy(id = 0L, uuid = tag.uuid.ifBlank { SyncIds.recordUuid() }, dirty = 1))
             tagIds[tag.id] = id
         }
         for (assignment in contents.productTags) {
@@ -800,18 +1496,27 @@ interface StockDao {
         for (provider in contents.providers) {
             val existing = findProviderByName(provider.name)
             if (existing != null) {
-                updateProvider(
+                updateProviderRecord(
                     existing.copy(
                         name = provider.name,
                         phone = provider.phone,
                         address = provider.address,
                         notes = provider.notes,
+                        uuid = provider.uuid.ifBlank { existing.uuid.ifBlank { SyncIds.recordUuid() } },
+                        at = provider.at,
+                        dirty = 1,
                     )
                 )
                 providerIds[provider.id] = existing.id
                 providersUpdated++
             } else {
-                val id = insertProvider(provider.copy(id = 0L))
+                val id = insertProviderRecord(
+                    provider.copy(
+                        id = 0L,
+                        uuid = provider.uuid.ifBlank { SyncIds.recordUuid() },
+                        dirty = 1,
+                    )
+                )
                 providerIds[provider.id] = id
                 providersAdded++
             }
@@ -823,7 +1528,7 @@ interface StockDao {
         for (material in contents.materials) {
             val existing = findMaterialByName(material.name)
             if (existing != null) {
-                updateMaterial(
+                updateMaterialRecord(
                     existing.copy(
                         name = material.name,
                         unit = material.unit,
@@ -833,15 +1538,49 @@ interface StockDao {
                         stock = if (replace) material.stock else existing.stock,
                         lowStockThreshold = material.lowStockThreshold,
                         notes = material.notes,
+                        uuid = material.uuid.ifBlank { existing.uuid.ifBlank { SyncIds.recordUuid() } },
+                        at = material.at,
+                        dirty = 1,
                     )
                 )
                 materialIds[material.id] = existing.id
                 materialsUpdated++
             } else {
-                val id = insertMaterial(material.copy(id = 0L))
+                val id = insertMaterialRecord(
+                    material.copy(
+                        id = 0L,
+                        uuid = material.uuid.ifBlank { SyncIds.recordUuid() },
+                        dirty = 1,
+                    )
+                )
                 materialIds[material.id] = id
                 materialsAdded++
             }
+        }
+
+        var recipesAdded = 0
+        // Recipes are written after products and materials so both ends of the remap are known.
+        //
+        // Only a *replacing* restore drops the recipes this device already had. A merge leaves
+        // them alone, because an empty `productMaterials` array is indistinguishable between "the
+        // file predates recipes" and "the exporting shop had written none" — and silently wiping
+        // costing data on the strength of that ambiguity is the one thing a backup must not do.
+        // This is the same rule tags follow.
+        if (replace) clearAllProductMaterials()
+        for (recipeLine in contents.productMaterials) {
+            val newProductId = productIds[recipeLine.productId] ?: continue
+            insertProductMaterialRecord(
+                recipeLine.copy(
+                    id = 0L,
+                    productId = newProductId,
+                    // A material deleted before the export stays unlinked; the snapshotted name
+                    // and unit keep the line readable and the cost simply reports as incomplete.
+                    materialId = recipeLine.materialId?.let { materialIds[it] },
+                    uuid = recipeLine.uuid.ifBlank { SyncIds.recordUuid() },
+                    dirty = 1,
+                )
+            )
+            recipesAdded++
         }
 
         var entriesAdded = 0
@@ -853,12 +1592,14 @@ interface StockDao {
         for (entry in contents.materialEntries) {
             // entryId is the business key, so a repeated import skips the header *and* its lines.
             if (findMaterialEntry(entry.entryId) != null) continue
-            insertMaterialEntry(
+            insertMaterialEntryRecord(
                 entry.copy(
                     providerId = entry.providerId?.let { providerIds[it] },
                     // The snapshot name in the file is authoritative even when the provider row
                     // was deleted before the export.
                     providerName = entry.providerName,
+                    uuid = entry.uuid.ifBlank { SyncIds.recordUuid() },
+                    dirty = 1,
                 )
             )
             entriesAdded++
@@ -885,7 +1626,9 @@ interface StockDao {
         val linesByOrder = contents.lines.groupBy { it.orderId }
         for (order in contents.orders) {
             if (findOrder(order.orderId) == null) {
-                insertOrder(order)
+                insertOrderRecord(
+                    order.copy(uuid = order.uuid.ifBlank { SyncIds.recordUuid() }, dirty = 1)
+                )
                 ordersAdded++
             }
             for (line in linesByOrder[order.orderId].orEmpty()) {
@@ -894,17 +1637,36 @@ interface StockDao {
                     orphaned++
                     continue
                 }
-                insertSale(
+                insertSaleRecord(
                     line.copy(
                         // Ids are reassigned; only the orderId, which is the real foreign key
-                        // between a line and its receipt, is preserved.
+                        // between a line and its receipt, is preserved. The uuid and `at` travel
+                        // with the row so a re-import of the same ledger dedupes rather than
+                        // duplicates, and the write goes out dirty.
                         id = 0L,
                         productId = newProductId,
                         orderId = order.orderId,
+                        uuid = line.uuid.ifBlank { SyncIds.recordUuid() },
+                        dirty = 1,
                     )
                 )
                 linesAdded++
             }
+        }
+
+        // ---- Sync tables --------------------------------------------------
+        // The tombstones, per-location stock, requests and location registry ride straight through:
+        // they are keyed by uuid (or composite keys), so nothing needs remapping. Restored deletes
+        // stay dirty so the hub still hears about them from this device if it has not seen them.
+        for (tombstone in contents.syncTombstones) insertTombstone(tombstone.copy(dirty = 1))
+        if (contents.locationStock.isNotEmpty()) {
+            upsertLocationStock(contents.locationStock)
+        }
+        if (contents.syncRequests.isNotEmpty()) {
+            upsertRequests(contents.syncRequests)
+        }
+        if (contents.syncLocations.isNotEmpty()) {
+            upsertSyncLocations(contents.syncLocations)
         }
 
         return ImportResult(
@@ -923,6 +1685,7 @@ interface StockDao {
             entriesAdded = entriesAdded,
             entryLinesAdded = entryLinesAdded,
             promosAdded = promosAdded,
+            recipesAdded = recipesAdded,
         )
     }
 
@@ -944,6 +1707,9 @@ interface StockDao {
     @Query("DELETE FROM product_tags")
     suspend fun clearAllProductTags()
 
+    @Query("DELETE FROM product_materials")
+    suspend fun clearAllProductMaterials()
+
     @Query("DELETE FROM material_entry_lines")
     suspend fun clearAllMaterialEntryLines()
 
@@ -959,6 +1725,48 @@ interface StockDao {
     @Query("DELETE FROM promos")
     suspend fun clearAllPromos()
 
+    @Query("DELETE FROM sync_tombstones")
+    suspend fun clearAllTombstones()
+
+    @Query("DELETE FROM location_stock")
+    suspend fun clearAllLocationStock()
+
+    @Query("DELETE FROM sync_requests")
+    suspend fun clearAllSyncRequests()
+
+    // ---- Image index (docs/SYNC.md §6.8) ----------------------------------
+
+    @Query("SELECT * FROM sync_images ORDER BY hash ASC")
+    suspend fun getSyncImages(): List<SyncImage>
+
+    @Query("SELECT * FROM sync_images WHERE dirty = 1")
+    suspend fun getDirtySyncImages(): List<SyncImage>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSyncImages(rows: List<SyncImage>)
+
+    @Query("UPDATE sync_images SET dirty = 0, seq = :seq WHERE hash IN (:hashes)")
+    suspend fun clearSyncImagesDirty(hashes: List<String>, seq: Long)
+
+    @Query("DELETE FROM sync_images")
+    suspend fun clearAllSyncImages()
+
+    /** Products whose photo has not been hashed yet, for the one-off pass before a sync. */
+    @Query("SELECT * FROM products WHERE imageHash = '' AND imagePath IS NOT NULL AND imagePath <> ''")
+    suspend fun getProductsMissingImageHash(): List<Product>
+
+    /** Writes a content hash without touching the catalogue flags: hashing is not an edit. */
+    @Query("UPDATE products SET imageHash = :hash WHERE id = :id")
+    suspend fun setProductImageHash(id: Long, hash: String)
+
+    /** Points a product at a locally stored blob, without re-flagging it as an edit. */
+    @Query("UPDATE products SET imagePath = :path, imageHash = :hash WHERE id = :id")
+    suspend fun setProductImagePath(id: Long, path: String, hash: String)
+
+    /** Raw write used by the merge: it must not re-stamp the row as a local edit. */
+    @Update
+    suspend fun updateMaterialEntryLineRecord(line: MaterialEntryLine)
+
     /** Adds stock back to an existing product (used when re-supplying via scanner or form). */
     @Transaction
     suspend fun restock(productId: Long, amount: Int): Product? {
@@ -968,6 +1776,94 @@ interface StockDao {
         updateProduct(updated)
         return updated
     }
+
+    /**
+     * Backfills the sync envelope on every synced table that still has rows with no uuid.
+     *
+     * SQLite cannot call a UUID generator from a migration, so the schema-12 migration leaves the
+     * new columns at their defaults and this assigns identity here — once, on the first launch after
+     * upgrade (docs/SYNC.md §3). A migrated row gets `at = now` so anything the hub already knows
+     * wins unless the user edits it after migrating, and `dirty = 1` so the newly-identified rows are
+     * offered up on the next push. Runs inside one transaction so a partial backfill is never seen.
+     */
+    @Transaction
+    suspend fun assignMissingUuids(now: Long) {
+        getProductsMissingUuid().forEach { product ->
+            updateProduct(product.copy(uuid = SyncIds.recordUuid(), at = now))
+        }
+        getCategoriesMissingUuid().forEach { category ->
+            updateCategory(category.copy(uuid = SyncIds.recordUuid(), at = now))
+        }
+        getTagsMissingUuid().forEach { tag ->
+            updateTag(tag.copy(uuid = SyncIds.recordUuid(), at = now))
+        }
+        getPromosMissingUuid().forEach { promo ->
+            updatePromo(promo.copy(uuid = SyncIds.recordUuid(), at = now))
+        }
+        getProvidersMissingUuid().forEach { provider ->
+            updateProvider(provider.copy(uuid = SyncIds.recordUuid(), at = now))
+        }
+        getMaterialsMissingUuid().forEach { material ->
+            updateMaterial(material.copy(uuid = SyncIds.recordUuid(), at = now))
+        }
+        getMaterialEntriesMissingUuid().forEach { entry ->
+            updateMaterialEntry(entry.copy(uuid = SyncIds.recordUuid(), at = now))
+        }
+        getProductMaterialsMissingUuid().forEach { line ->
+            updateProductMaterial(line.copy(uuid = SyncIds.recordUuid(), at = now))
+        }
+        getMaterialEntryLinesMissingUuid().forEach { line ->
+            updateMaterialEntryLineRecord(
+                line.copy(uuid = SyncIds.recordUuid(), at = now, dirty = 1)
+            )
+        }
+        getSalesMissingUuid().forEach { sale ->
+            updateSale(sale.copy(uuid = SyncIds.recordUuid(), at = now))
+        }
+        getSaleOrdersMissingUuid().forEach { order ->
+            updateSaleOrder(order.copy(uuid = SyncIds.recordUuid(), at = now))
+        }
+    }
+
+    @Update
+    suspend fun updateCategoryRecord(category: Category)
+
+    suspend fun updateCategory(category: Category) = updateCategoryRecord(
+        category.copy(at = System.currentTimeMillis(), dirty = 1)
+    )
+
+    @Update
+    suspend fun updateTagRecord(tag: Tag)
+
+    suspend fun updateTag(tag: Tag) = updateTagRecord(tag.copy(at = System.currentTimeMillis(), dirty = 1))
+
+    @Update
+    suspend fun updateMaterialEntryRecord(entry: MaterialEntry)
+
+    suspend fun updateMaterialEntry(entry: MaterialEntry) = updateMaterialEntryRecord(
+        entry.copy(at = System.currentTimeMillis(), dirty = 1)
+    )
+
+    @Update
+    suspend fun updateProductMaterialRecord(line: ProductMaterial)
+
+    suspend fun updateProductMaterial(line: ProductMaterial) = updateProductMaterialRecord(
+        line.copy(at = System.currentTimeMillis(), dirty = 1)
+    )
+
+    @Update
+    suspend fun updateSaleRecord(sale: Sale)
+
+    suspend fun updateSale(sale: Sale) = updateSaleRecord(
+        sale.copy(at = System.currentTimeMillis(), dirty = 1)
+    )
+
+    @Update
+    suspend fun updateSaleOrderRecord(order: SaleOrder)
+
+    suspend fun updateSaleOrder(order: SaleOrder) = updateSaleOrderRecord(
+        order.copy(at = System.currentTimeMillis(), dirty = 1)
+    )
 }
 
 /** Outcome of an attempted sale. */
@@ -995,7 +1891,7 @@ sealed interface CancelResult {
  * What a JSON restore actually wrote.
  *
  * The counts are of *rows this device did not already have*, so importing the same file twice
- * reports zero everywhere instead of doubling the ledger. [skipped] carries the reasons rows were
+ * reports zero everywhere instead of doubling the ledger. [skipped] lists the reasons rows were
  * unreadable; [orphanedLines] counts lines that parsed but referenced a product that could not be
  * imported, and is kept separate because it is the one loss the user cannot see in the file.
  */
@@ -1019,6 +1915,8 @@ data class ImportResult(
     val entryLinesAdded: Int = 0,
     /** Promo rules added by this restore. */
     val promosAdded: Int = 0,
+    /** Recipe lines added by this restore. */
+    val recipesAdded: Int = 0,
 ) {
     val totalAdded: Int
         get() = categoriesAdded + productsAdded + ordersAdded + linesAdded +

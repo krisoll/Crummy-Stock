@@ -170,13 +170,21 @@ private fun PickerSheetContent(
     // null = "All"; UNCATEGORISED_CATEGORY_ID = "Uncategorised"; otherwise a real category id.
     var selectedCategoryId by rememberSaveable { mutableStateOf<Long?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
+    val categoryNames = remember(categories) { categories.associate { it.id to it.name } }
     // Category and search combine with AND so the chips keep narrowing the same result set.
     //
     // Favourites are then pinned to the top by a *sort*, not a filter: the picker must never hide
     // a product, or a favourite could become unreachable with no indication why. Ordering is
     // applied after filtering so the pinning always sits within the current result, not above it.
-    val visible = remember(products, selectedCategoryId, query) {
-        favouritesFirst(filterProducts(products, selectedCategoryId, query))
+    val visible = remember(products, selectedCategoryId, query, categoryNames) {
+        favouritesFirst(
+            filterProducts(
+                products = products,
+                selectedCategoryId = selectedCategoryId,
+                query = query,
+                categoryNames = categoryNames,
+            )
+        )
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -274,6 +282,7 @@ private fun PickerSheetContent(
                 items(visible, key = { it.id }) { product ->
                     PickerRow(
                         product = product,
+                        categoryName = product.categoryId?.let { categoryNames[it] },
                         inCart = cartQuantities[product.id] ?: 0,
                         onPick = { onPick(product) }
                     )
@@ -286,6 +295,7 @@ private fun PickerSheetContent(
 @Composable
 private fun PickerRow(
     product: Product,
+    categoryName: String?,
     inCart: Int,
     onPick: () -> Unit,
 ) {
@@ -340,6 +350,16 @@ private fun PickerRow(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                // The category, quieter than the name: it tells the cashier where the item lives
+                // without competing with the product itself. "Uncategorised" is shown rather than
+                // an empty line, so the row's shape does not depend on the catalogue's tidiness.
+                Text(
+                    categoryName ?: stringResource(R.string.category_uncategorised),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Text(
                     formatCents(product.priceCents),
                     style = MaterialTheme.typography.bodyMedium,

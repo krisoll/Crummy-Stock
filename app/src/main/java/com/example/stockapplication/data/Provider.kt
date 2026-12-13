@@ -25,4 +25,10 @@ data class Provider(
     val phone: String = "",
     val address: String = "",
     val notes: String = "",
+    /** Global identity for sync (docs/SYNC.md §2); empty until the schema-12 backfill or a write. */
+    val uuid: String = "",
+    /** Epoch millis of the last change this record admits to (§5). */
+    val at: Long = 0L,
+    /** 1 while an edit here has not been committed to the hub (§6.11). Local-only flag. */
+    val dirty: Int = 0,
 )

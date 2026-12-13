@@ -28,6 +28,12 @@ import androidx.room.PrimaryKey
 data class Tag(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val name: String,
+    /** Global identity for sync (docs/SYNC.md §2); the [Product] tag list travels as `tagUuids`. */
+    val uuid: String = "",
+    /** Epoch millis of the last change this record admits to (§5). */
+    val at: Long = 0L,
+    /** 1 while an edit here has not been committed to the hub (§6.11). Local-only flag. */
+    val dirty: Int = 0,
 )
 
 /**

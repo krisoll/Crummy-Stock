@@ -1,0 +1,132 @@
+name: Release
+
+# Publishing a tag is the release: the tag supplies the version, the workflow signs the APK with
+# the same key as every previous release, and the asset it uploads is exactly what the in-app
+# updater will fetch. See CONTRIBUTING.md → Publishing a release for the one-time secret setup.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # The version comes from the tag, not from a file someone has to remember to bump. The
+      # code formula must stay monotonic for Android to accept the update over an older install:
+      # 1.2.3 → 1002003, 1.10.0 → 1010000. The updater compares the name, and the APK check
+      # compares the code, so both have to agree with the tag. Three digits per component keeps
+      # 1.0.100 (1000100) from colliding with 1.1.0 (1001000).
+      - name: Derive version from tag
+        id: version
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [[ ! "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Tag '$tag' is not vMAJOR.MINOR.PATCH. Refusing to publish an ambiguous version."
+            exit 1
+          fi
+          major="${BASH_REMATCH[1]}"
+          minor="${BASH_REMATCH[2]}"
+          patch="${BASH_REMATCH[3]}"
+          if (( 10#$major > 2100 || 10#$minor > 999 || 10#$patch > 999 )); then
+            echo "::error::Version components must fit three digits (major ≤ 2100, minor and patch ≤ 999)."
+            exit 1
+          fi
+          code=$((10#$major * 1000000 + 10#$minor * 1000 + 10#$patch))
+          echo "name=${major}.${minor}.${patch}" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      - name: Check signing secrets
+        shell: bash
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          missing=0
+          for name in RELEASE_KEYSTORE_BASE64 RELEASE_STORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing repository secret: $name"
+              missing=1
+            fi
+          done
+          if [[ $missing -ne 0 ]]; then
+            echo "See CONTRIBUTING.md → Publishing a release." >&2
+            exit 1
+          fi
+
+      - name: Write signing configuration
+        shell: bash
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          keystore="$RUNNER_TEMP/release.jks"
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          {
+            echo "storeFile=$keystore"
+            echo "storePassword=$RELEASE_STORE_PASSWORD"
+            echo "keyAlias=$RELEASE_KEY_ALIAS"
+            echo "keyPassword=$RELEASE_KEY_PASSWORD"
+          } > keystore.properties
+
+      - name: Test and build signed release
+        run: >-
+          ./gradlew :app:testDebugUnitTest :app:assembleRelease
+          -PversionName="${{ steps.version.outputs.name }}"
+          -PversionCode="${{ steps.version.outputs.code }}"
+          --stacktrace
+
+      - name: Name the APK and checksum
+        id: apk
+        shell: bash
+        run: |
+          name="CrummyStock-${{ steps.version.outputs.name }}.apk"
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/$name"
+          (cd dist && sha256sum "$name" > "$name.sha256")
+          echo "path=dist/$name" >> "$GITHUB_OUTPUT"
+
+      # Re-running the workflow for an existing tag must replace the assets rather than fail.
+      # The release body is only generated on first creation; a later run keeps the original.
+      - name: Publish GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          apk="${{ steps.apk.outputs.path }}"
+          checksum="$apk.sha256"
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$apk" "$checksum" --clobber
+          else
+            gh release create "$tag" "$apk" "$checksum" \
+              --title "Crummy Stock ${{ steps.version.outputs.name }}" \
+              --generate-notes
+          fi
+
+      - name: Remove signing configuration
+        if: always()
+        run: rm -f keystore.properties

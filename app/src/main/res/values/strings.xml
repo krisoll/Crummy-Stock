@@ -48,6 +48,22 @@
     <string name="product_price_label">Unit price</string>
     <string name="product_price_stored">Stored as %1$s</string>
     <string name="product_price_hint">Enter a price such as 12.99</string>
+
+    <!-- Cost and recipe. The recipe is optional, so these strings only appear on a product the
+         shop has chosen to cost. -->
+    <string name="product_cost_title">Cost</string>
+    <string name="product_cost_description">Add the materials this product is made from to see what it costs you and what you make on it.</string>
+    <string name="product_cost_value">Costs %1$s to make</string>
+    <string name="product_margin_value">Margin %1$s%% · %2$s per sale</string>
+    <string name="product_margin_unavailable">Set a price to see the margin</string>
+    <string name="product_cost_incomplete">Cost unknown: no purchase recorded for %1$s</string>
+    <string name="product_cost_add_material">Add material</string>
+    <string name="product_cost_remove_material">Remove material</string>
+    <string name="product_cost_material_missing">This material was deleted, so it adds nothing to the cost</string>
+    <string name="product_cost_choose_material">Choose a material</string>
+    <string name="product_cost_no_materials">You have no materials yet. Create them in the Supplies tab first.</string>
+    <string name="product_cost_all_chosen">Every material is already in this recipe</string>
+    <string name="product_cost_search_material">Search materials</string>
     <string name="product_quantity_edit_label">Quantity in stock</string>
     <string name="product_quantity_new_label">Initial quantity</string>
     <string name="product_export_qr">  Export QR code image</string>
@@ -757,6 +773,54 @@
     <string name="onboarding_decimals_description">Cents are always stored exactly, so switching this off only changes what is shown, not what you have.</string>
 
     <!-- Footer -->
+    <!-- In-app updates from GitHub releases -->
+    <string name="settings_updates_title">App updates</string>
+    <string name="settings_updates_description">Get new versions from the Crummy Stock GitHub releases.</string>
+    <string name="settings_updates_auto">Check for updates automatically</string>
+    <string name="settings_updates_auto_note">While enabled, one small request a day. After an update, possibly one more for its release notes. No shop data is sent.</string>
+    <string name="settings_updates_check">Check now</string>
+
+    <string name="update_available_title">Update available</string>
+    <string name="update_checking_title">Checking for updates</string>
+    <string name="update_checking_body">Asking GitHub for the latest release…</string>
+    <string name="update_available_body">CrummyStock %1$s is available. You have %2$s.</string>
+    <string name="update_release_notes">Release notes</string>
+    <string name="update_downloading_title">Downloading update</string>
+    <string name="update_downloading">Downloading…</string>
+    <string name="update_downloading_percent">Downloading… %1$d%%</string>
+    <string name="update_ready_title">Ready to install</string>
+    <string name="update_ready_body">The update has been downloaded and verified. Tap Install to finish.</string>
+    <string name="update_install_permission">Android needs permission to install this update. Allow CrummyStock to install unknown apps in the screen that just opened, then tap Install again.</string>
+    <string name="update_up_to_date_title">You\'re up to date</string>
+    <string name="update_up_to_date_body">You already have the latest version (%1$s).</string>
+    <string name="update_failed_title">Update failed</string>
+    <string name="update_now">Update</string>
+    <string name="update_install">Install</string>
+    <string name="update_later">Later</string>
+    <string name="update_cancel">Cancel</string>
+    <string name="update_close">Close</string>
+    <string name="update_retry">Try again</string>
+
+    <string name="update_error_network">Could not reach GitHub. Check your connection and try again.</string>
+    <string name="update_error_rate_limit">GitHub is limiting update checks right now. Try again later.</string>
+    <string name="update_error_not_found">No installable release was found on GitHub.</string>
+    <string name="update_error_http">GitHub returned error %1$d.</string>
+    <string name="update_error_download">The download did not finish. Try again.</string>
+    <string name="update_error_checksum">The downloaded file failed its integrity check and was discarded.</string>
+    <string name="update_error_not_apk">The release does not contain a valid APK.</string>
+    <string name="update_error_wrong_package">The release APK belongs to a different app.</string>
+    <string name="update_error_old_version">The release APK is not newer than the installed app.</string>
+    <string name="update_error_signing">The update is signed with a different key and cannot be installed over this app.</string>
+    <string name="update_error_unknown">Could not check for updates. Try again later.</string>
+
+    <!-- Post-update changelog -->
+    <string name="changelog_title">What\'s new in CrummyStock %1$s</string>
+    <string name="changelog_notes_label">Features and fixes</string>
+    <string name="changelog_loading">Loading what changed…</string>
+    <string name="changelog_fallback">CrummyStock was updated to version %1$s.</string>
+    <string name="changelog_view_release">View release</string>
+    <string name="changelog_close">Got it</string>
+
     <string name="settings_version">CrummyStock v%1$s (build %2$d)</string>
 
     <!-- Supplies -->
@@ -961,4 +1025,51 @@
     <string name="settings_transfer_title">Transfer over Wi-Fi</string>
     <string name="settings_transfer_description">Send or receive a backup with your computer on the same network, without a cable.</string>
     <string name="settings_transfer_open">Open transfer</string>
-</resources>
+    <!-- Sync (docs/SYNC.md) -->
+    <string name="sync_title">Sync</string>
+    <string name="sync_status">Status</string>
+    <string name="sync_last_time">Last sync: %1$s</string>
+    <string name="sync_never">never</string>
+    <string name="sync_position">Hub position %1$d</string>
+    <string name="sync_now">Sync now</string>
+    <string name="sync_pull">Pull only</string>
+    <string name="sync_full">Send everything</string>
+    <string name="sync_forget">Forget hub</string>
+    <string name="sync_enabled">Sync this shop</string>
+    <string name="sync_enabled_hint">Nothing is uploaded until you press a button. There are no accounts and no telemetry.</string>
+    <string name="sync_transport">Where the hub lives</string>
+    <string name="sync_transport_github">GitHub repository</string>
+    <string name="sync_transport_folder">Shared folder</string>
+    <string name="sync_repo">Repository</string>
+    <string name="sync_branch">Branch</string>
+    <string name="sync_prefix">Folder in the hub</string>
+    <string name="sync_token">Access token</string>
+    <string name="sync_token_hint">A fine-grained token with Contents read and write on this repository. It never leaves this phone except to GitHub, and is never included in a backup.</string>
+    <string name="sync_folder_none">No folder chosen</string>
+    <string name="sync_folder_choose">Choose folder</string>
+    <string name="sync_this_shop">This shop</string>
+    <string name="sync_role">Role</string>
+    <string name="sync_role_main">Main inventory</string>
+    <string name="sync_role_sub">Branch</string>
+    <string name="sync_role_hint">The main inventory owns products, prices, categories, promos and photos. A branch owns its stock and sales; its catalogue edits reach main as requests.</string>
+    <string name="sync_location_name">Location name</string>
+    <string name="sync_device_name">This device</string>
+    <string name="sync_identity">Location %1$s · device %2$s</string>
+    <string name="sync_photos">Sync product photos</string>
+    <string name="sync_photos_hint">Photos travel by content hash, so the same picture is stored once and never uploaded twice.</string>
+    <string name="sync_check_on_open">Ask to sync when the app opens</string>
+    <string name="sync_save">Save settings</string>
+    <string name="sync_locations">Locations</string>
+    <string name="sync_requests">Waiting for main</string>
+    <string name="sync_requests_hint">A branch never rewrites the catalogue. These are its proposals; applying one writes it with main\'s own revision number.</string>
+    <string name="sync_receive">Receive</string>
+    <string name="sync_apply">Apply</string>
+    <string name="settings_sync_title">Sync between devices</string>
+    <string name="settings_sync_description">Keep the main inventory and its branches on the same stock through a private repository or a shared folder.</string>
+    <string name="settings_sync_open">Open sync</string>
+    <string name="sync_default_location">Main shop</string>
+    <string name="sync_default_device">This phone</string>
+    <string name="sync_prompt_title">Sync now?</string>
+    <string name="sync_prompt_body">This shop is set up to sync with its hub. Nothing is uploaded until you say yes.</string>
+    <string name="sync_prompt_yes">Sync now</string>
+    <string name="sync_prompt_no">Not now</string></resources>

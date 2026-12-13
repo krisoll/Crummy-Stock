@@ -159,6 +159,16 @@ class StockRepository(private val dao: StockDao) {
     suspend fun setTagsForProduct(productId: Long, tagIds: Collection<Long>) =
         dao.setTagsForProduct(productId, tagIds)
 
+    /** Every recipe line, with each material's current derived unit cost. */
+    val recipes: Flow<List<ProductRecipeLine>> = dao.observeAllRecipes()
+
+    /** The materials catalogue with derived unit costs, for the recipe picker. */
+    val materials: Flow<List<MaterialRow>> = dao.observeMaterials()
+
+    /** Replaces a product's whole recipe. See [StockDao.setRecipeForProduct]. */
+    suspend fun setRecipeForProduct(productId: Long, lines: List<ProductMaterial>) =
+        dao.setRecipeForProduct(productId, lines)
+
     /**
      * Adds a brand new product. If a product with the same barcode already exists its stock is
      * increased instead, so scanning the same label twice never creates duplicates.
@@ -173,6 +183,11 @@ class StockRepository(private val dao: StockDao) {
         imagePath: String? = null,
         /** Tags chosen in the form. Applied only to a *newly created* product, never a restock. */
         tagIds: Set<Long> = emptySet(),
+        /**
+         * Recipe chosen in the form. Like [tagIds], applied only to a newly created product: a
+         * restock of an existing barcode must not overwrite costing the shop already recorded.
+         */
+        recipe: List<ProductMaterial> = emptyList(),
     ): AddResult {
         val cleanBarcode = barcode.trim()
         val cleanName = name.trim()
@@ -202,6 +217,7 @@ class StockRepository(private val dao: StockDao) {
             // only for a new product: restocking an existing one must not silently replace the
             // tags it already carries with whatever the form happened to submit.
             if (tagIds.isNotEmpty()) dao.setTagsForProduct(id, tagIds)
+            if (recipe.isNotEmpty()) dao.setRecipeForProduct(id, recipe)
             AddResult.Created(
                 dao.findById(id) ?: error("Inserted product disappeared")
             )
@@ -377,12 +393,6 @@ class StockRepository(private val dao: StockDao) {
      *
      * Passing [settings] in (rather than reaching for DataStore here) keeps the repository free of
      * a Context for this path and lets tests supply whatever rates they want to see exported.
-     */
-    /**
-     * Reads the whole database into one consistent [DatabaseSnapshot] for the JSON backup.
-     *
-     * Passing [settings] in (rather than reaching for DataStore here) keeps the repository free of
-     * a Context for this path and lets tests supply whatever rates they want to see exported.
      *
      * @param includePromos carries the promo rules into the file. Off by default: restoring a
      *   backup that contains promos re-arms those discounts, which is a side effect most people
@@ -405,6 +415,67 @@ class StockRepository(private val dao: StockDao) {
      */
     suspend fun restore(contents: BackupContents, replace: Boolean): ImportResult =
         dao.restore(contents, replace)
+
+    // ---- Sync (data layer for docs/SYNC.md) --------------------------------
+    //
+    // The live/snapshot reads the engine and the inventory view need, as flows, and every write as
+    // suspend, like the rest of the class. The engine itself is a later phase; these are the accessors
+    // it binds to.
+
+    /** Every locally recorded delete, newest seq first via the DAO order. */
+    fun observeTombstones(): Flow<List<SyncTombstone>> = dao.observeTombstones()
+
+    suspend fun getTombstones(): List<SyncTombstone> = dao.getTombstones()
+
+    /** Prunes tombstones past the hub's retention horizon (§6.4: `now - 400 days`). */
+    suspend fun deleteTombstonesOlderThan(at: Long) = dao.deleteTombstonesOlderThan(at)
+
+    /** Per-location stock as the hub last saw it; never overwrites this device's own quantity. */
+    fun observeLocationStock(): Flow<List<LocationStock>> = dao.observeLocationStock()
+
+    suspend fun getLocationStock(): List<LocationStock> = dao.getLocationStock()
+
+    suspend fun upsertLocationStock(rows: List<LocationStock>) = dao.upsertLocationStock(rows)
+
+    suspend fun deleteLocationStockFor(locationId: String) = dao.deleteLocationStockFor(locationId)
+
+    /** The pending-requests queue for main, and the proposals a sub has already sent. */
+    fun observeRequests(): Flow<List<SyncRequest>> = dao.observeRequests()
+
+    suspend fun getRequests(): List<SyncRequest> = dao.getRequests()
+
+    suspend fun upsertRequest(request: SyncRequest) = dao.upsertRequest(request)
+
+    suspend fun upsertRequests(requests: List<SyncRequest>) = dao.upsertRequests(requests)
+
+    suspend fun markRequestResolved(uuid: String, resolved: Int) =
+        dao.markRequestResolved(uuid, resolved)
+
+    /** The shop's locations as the hub knows them. */
+    fun observeSyncLocations(): Flow<List<SyncLocation>> = dao.observeSyncLocations()
+
+    suspend fun getSyncLocations(): List<SyncLocation> = dao.getAllSyncLocations()
+
+    suspend fun upsertSyncLocations(locations: List<SyncLocation>) =
+        dao.upsertSyncLocations(locations)
+
+    suspend fun clearSyncLocations() = dao.clearSyncLocations()
+
+    /**
+     * Gives every row that predates the sync columns a uuid, `at = now` and `dirty = 1`.
+     *
+     * SQLite cannot call a UUID generator from DDL, so `MIGRATION_11_12` leaves the columns empty
+     * and this backfills them once (docs/SYNC.md §3). Cheap by design: it returns as soon as the
+     * count says nothing is missing, so calling it on every launch is a single aggregate query for
+     * an already-migrated shop, and idempotent — a row that has a uuid is never reassigned one.
+     *
+     * `at = now` for a migrated row means the hub wins unless the user edits it after migrating,
+     * which is what makes "import a phone backup, then join a hub" deterministic.
+     */
+    suspend fun assignMissingUuids(now: Long) {
+        if (dao.countRowsMissingUuid() == 0) return
+        dao.assignMissingUuids(now)
+    }
 
     private val orderCounter = AtomicLong(0L)
 

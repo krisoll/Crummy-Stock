@@ -48,6 +48,22 @@ data class SaleOrder(
     val itemCount: Int,
     /** Free-text memo for the whole order. Empty when the cashier left it blank. */
     val note: String = "",
+    /**
+     * Global identity for sync (docs/SYNC.md §2). [orderId] is generated from this device's clock
+     * and counter, so a second device can produce the same string independently; cancelling or
+     * deduping across the hub is keyed by uuid, never by orderId.
+     */
+    val uuid: String = "",
+    /** Epoch millis of the last change this record admits to (§5). */
+    val at: Long = 0L,
+    /** 1 while an edit here has not been committed to the hub (§6.11). Local-only flag. */
+    val dirty: Int = 0,
+    /**
+     * The location that rang this sale up (docs/SYNC.md §4). Empty on rows written before sync;
+     * the merge fills it from the rev envelope. Main needs it to tell its own takings from a
+     * branch's without trusting the integer ids, which are device-local.
+     */
+    val locationId: String = "",
 )
 
 /**

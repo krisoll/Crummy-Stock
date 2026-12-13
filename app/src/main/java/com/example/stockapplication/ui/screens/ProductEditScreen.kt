@@ -7,11 +7,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.QrCode
@@ -25,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -42,12 +45,19 @@ import androidx.compose.ui.unit.dp
 import com.example.stockapplication.R
 import com.example.stockapplication.data.AppSettings
 import com.example.stockapplication.data.Category
+import com.example.stockapplication.data.MaterialRow
+import com.example.stockapplication.data.MaterialUnit
 import com.example.stockapplication.data.Product
+import com.example.stockapplication.data.ProductCost
+import com.example.stockapplication.data.ProductMaterial
+import com.example.stockapplication.data.ProductRecipeLine
+import com.example.stockapplication.data.RecipeCost
 import com.example.stockapplication.data.Tag
 import com.example.stockapplication.ui.components.CategoryPicker
 import com.example.stockapplication.ui.components.TagChipPicker
 import com.example.stockapplication.ui.components.ProductImagePicker
 import com.example.stockapplication.ui.components.ScannerDialog
+import com.example.stockapplication.ui.screens.supplies.materialUnitLabel
 import com.example.stockapplication.data.formatCents
 import com.example.stockapplication.data.currencySymbol
 
@@ -71,6 +81,15 @@ fun ProductEditScreen(
     selectedTagIds: Set<Long> = emptySet(),
     /** Whether the optional tagging feature is on; hides the whole tag block when false. */
     tagsEnabled: Boolean = false,
+    /**
+     * This product's stored recipe, with each line's current derived unit cost.
+     *
+     * Empty for a new product and for one that has never been costed. The form seeds its editable
+     * rows from this and never writes back here, so a rotation mid-edit keeps the user's work.
+     */
+    recipe: List<ProductRecipeLine> = emptyList(),
+    /** The materials catalogue, for the "add material" picker. */
+    materials: List<MaterialRow> = emptyList(),
     onExportQrClick: (name: String, barcode: String) -> Unit,
     onSave: (ProductDraft) -> Unit,
     onUpdate: (product: Product, draft: ProductDraft) -> Unit,
@@ -111,6 +130,12 @@ fun ProductEditScreen(
     var imagePath by rememberSaveable(existing?.id) { mutableStateOf(existing?.imagePath) }
     var pickedImage by remember(existing?.id) { mutableStateOf<Uri?>(null) }
     var imageCleared by rememberSaveable(existing?.id) { mutableStateOf(false) }
+    // The recipe, seeded once from the stored lines and then edited in place. Keyed on the product
+    // so opening a different one starts from its own recipe rather than the previous product's.
+    var recipeRows by rememberSaveable(existing?.id, stateSaver = RecipeDraftListSaver) {
+        mutableStateOf(recipe.map { RecipeDraft.from(it.line) })
+    }
+    var showMaterialPicker by remember { mutableStateOf(false) }
 
     val priceCents = priceText.toCentsOrNull()
     val quantity = quantityText.toIntOrNull()
@@ -130,7 +155,32 @@ fun ProductEditScreen(
         pickedImage = pickedImage,
         imageCleared = imageCleared,
         tagIds = tagIds,
+        recipe = recipeRows,
     )
+
+    // The live cost preview, computed from the *edited* rows rather than the stored ones, so the
+    // number moves as the user types. `materials` carries each material's current derived unit
+    // cost, which is what makes this possible without another query.
+    val costByMaterialId = remember(materials) {
+        materials.associate { it.material.id to it.lastUnitCostCents }
+    }
+    val previewCost = remember(recipeRows, costByMaterialId) {
+        RecipeCost.costOf(
+            recipeRows.map { draft ->
+                ProductRecipeLine(
+                    line = ProductMaterial(
+                        productId = existing?.id ?: 0L,
+                        materialId = draft.materialId,
+                        materialName = draft.materialName,
+                        unit = draft.unit,
+                        customUnit = draft.customUnit,
+                        quantityMilli = draft.quantityMilli ?: 0L,
+                    ),
+                    lastUnitCostCents = draft.materialId?.let(costByMaterialId::get),
+                )
+            }
+        )
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -260,6 +310,27 @@ fun ProductEditScreen(
                 isError = priceCents == null && priceText.isNotBlank()
             )
 
+            // ---- Cost ------------------------------------------------------
+            //
+            // Sits directly under the price because the two only mean something together: a
+            // selling price without a cost says nothing about whether the product is worth making.
+            // The recipe is optional, so a shop that does not use supplies keeps exactly the form
+            // it had before.
+            ProductCostSection(
+                rows = recipeRows,
+                cost = previewCost,
+                priceCents = priceCents ?: 0L,
+                onRowQuantityChange = { index, text ->
+                    recipeRows = recipeRows.toMutableList().also {
+                        it[index] = it[index].copy(quantityText = text)
+                    }
+                },
+                onRemoveRow = { index ->
+                    recipeRows = recipeRows.toMutableList().also { it.removeAt(index) }
+                },
+                onAddClick = { showMaterialPicker = true },
+            )
+
             OutlinedTextField(
                 value = quantityText,
                 onValueChange = { quantityText = it.filter { c -> c.isDigit() } },
@@ -379,6 +450,223 @@ fun ProductEditScreen(
             }
         )
     }
+
+    if (showMaterialPicker) {
+        MaterialChoiceDialog(
+            materials = materials,
+            alreadyChosen = recipeRows.mapNotNull { it.materialId }.toSet(),
+            onPick = { row ->
+                recipeRows = recipeRows + RecipeDraft(
+                    materialId = row.material.id,
+                    materialName = row.material.name,
+                    unit = row.material.unit,
+                    customUnit = row.material.customUnit,
+                    // Seeded with a whole unit rather than blank: it is the most common answer,
+                    // and an empty box reads as an error the moment the section renders.
+                    quantityText = "1",
+                )
+                showMaterialPicker = false
+            },
+            onDismiss = { showMaterialPicker = false },
+        )
+    }
+}
+
+/**
+ * The recipe and the cost it implies.
+ *
+ * Split out of [ProductEditScreen] because the form is already long, and because this block is the
+ * only part of it that reports a computed number rather than collecting a fact.
+ */
+@Composable
+private fun ProductCostSection(
+    rows: List<RecipeDraft>,
+    cost: ProductCost,
+    priceCents: Long,
+    onRowQuantityChange: (Int, String) -> Unit,
+    onRemoveRow: (Int) -> Unit,
+    onAddClick: () -> Unit,
+) {
+    val margin = RecipeCost.marginBasisPoints(cost.costCents, priceCents)
+    val symbol = currencySymbol.trim()
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                stringResource(R.string.product_cost_title),
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                stringResource(R.string.product_cost_description),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (cost.isComplete && cost.costCents != null) {
+                Text(
+                    stringResource(R.string.product_cost_value, "$symbol${formatCents(cost.costCents)}"),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    if (margin != null) {
+                        stringResource(
+                            R.string.product_margin_value,
+                            formatPercent(margin.coerceAtLeast(0)),
+                            "$symbol${formatCents(priceCents - cost.costCents)}",
+                        )
+                    } else {
+                        stringResource(R.string.product_margin_unavailable)
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    // A product that loses money is exactly what this section exists to surface, so
+                    // a negative margin is called out rather than shown as a neutral number.
+                    color = if (margin != null && margin < 0) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                )
+            } else if (cost.missingMaterials.isNotEmpty()) {
+                Text(
+                    stringResource(
+                        R.string.product_cost_incomplete,
+                        cost.missingMaterials.joinToString(", "),
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            rows.forEachIndexed { index, row ->
+                RecipeRow(
+                    row = row,
+                    onQuantityChange = { onRowQuantityChange(index, it) },
+                    onRemove = { onRemoveRow(index) },
+                )
+            }
+
+            OutlinedButton(onClick = onAddClick, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.product_cost_add_material))
+            }
+        }
+    }
+}
+
+/** One editable recipe line: material name, its unit, a quantity box and a remove button. */
+@Composable
+private fun RecipeRow(
+    row: RecipeDraft,
+    onQuantityChange: (String) -> Unit,
+    onRemove: () -> Unit,
+) {
+    val unitLabel = materialUnitLabel(row.unit, row.customUnit)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(row.materialName, style = MaterialTheme.typography.bodyMedium)
+            if (row.materialId == null) {
+                // The material was deleted from the supplies section. The line stays so the
+                // recipe still reads, but it can no longer be priced.
+                Text(
+                    stringResource(R.string.product_cost_material_missing),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+        OutlinedTextField(
+            value = row.quantityText,
+            onValueChange = onQuantityChange,
+            singleLine = true,
+            // Narrow, because it holds a number and the material name needs the room.
+            modifier = Modifier.width(96.dp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            suffix = { Text(unitLabel) },
+            isError = row.quantityMilli == null || (row.quantityMilli ?: 0L) <= 0L,
+        )
+        IconButton(onClick = onRemove) {
+            Icon(
+                Icons.Default.Close,
+                contentDescription = stringResource(R.string.product_cost_remove_material),
+            )
+        }
+    }
+}
+
+/**
+ * Picks a material to add to the recipe.
+ *
+ * Deliberately selection-only, unlike the supplies entry editor: creating a material here would
+ * need the whole provider-aware creation form threaded through the product screen's callbacks. A
+ * shopkeeper who has not created the material yet is pointed at the Supplies tab instead.
+ */
+@Composable
+private fun MaterialChoiceDialog(
+    materials: List<MaterialRow>,
+    alreadyChosen: Set<Long>,
+    onPick: (MaterialRow) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val available = remember(materials, query, alreadyChosen) {
+        materials
+            .filter { it.material.id !in alreadyChosen }
+            .filter { query.isBlank() || it.material.name.contains(query, ignoreCase = true) }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.product_cost_choose_material)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (materials.isEmpty()) {
+                    Text(stringResource(R.string.product_cost_no_materials))
+                } else {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = { Text(stringResource(R.string.product_cost_search_material)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (available.isEmpty()) {
+                        Text(
+                            stringResource(R.string.product_cost_all_chosen),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    available.forEach { row ->
+                        OutlinedButton(
+                            onClick = { onPick(row) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(row.material.name, modifier = Modifier.weight(1f))
+                            Text(
+                                formatCents(row.lastUnitCostCents ?: 0L),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
 }
 
 /**

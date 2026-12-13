@@ -1,0 +1,397 @@
+package com.example.stockapplication.data.sync
+
+import android.content.Context
+import android.net.Uri
+import androidx.room.withTransaction
+import com.example.stockapplication.data.Category
+import com.example.stockapplication.data.DiscountType
+import com.example.stockapplication.data.Material
+import com.example.stockapplication.data.MaterialEntry
+import com.example.stockapplication.data.MaterialEntryLine
+import com.example.stockapplication.data.MaterialUnit
+import com.example.stockapplication.data.Product
+import com.example.stockapplication.data.ProductMaterial
+import com.example.stockapplication.data.Promo
+import com.example.stockapplication.data.PromoKind
+import com.example.stockapplication.data.Provider
+import com.example.stockapplication.data.StockDao
+import com.example.stockapplication.data.StockDatabase
+import com.example.stockapplication.data.SyncIds
+import com.example.stockapplication.data.SyncLocation
+import com.example.stockapplication.data.SyncRequest
+import com.example.stockapplication.data.SyncRoleSub
+import com.example.stockapplication.data.Tag
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.util.UUID
+
+/** What the Sync screen renders. Kept separate from [SyncConfig] so a failed sync never lossily
+ * round-trips the user's settings. */
+data class SyncUiState(
+    val config: SyncConfig = SyncConfig(),
+    val busy: Boolean = false,
+    val progress: String = "",
+    val error: String = "",
+    val lastMessage: String = "",
+    val report: SyncReport? = null,
+    val locations: List<SyncLocation> = emptyList(),
+    val requests: List<SyncRequest> = emptyList(),
+)
+
+/**
+ * The app's single entry point to sync: settings, the session, and the small main-side actions.
+ *
+ * It is deliberately not a background service. Nothing runs unless the user presses a button or
+ * accepts the one prompt shown after launch, and the prompt never syncs on its own
+ * (docs/SYNC.md §1, §9).
+ */
+class SyncManager(
+    private val context: Context,
+    private val db: StockDatabase,
+    private val dao: StockDao,
+) {
+    private val store = SyncConfigStore(context)
+    private val bridge = SyncBridge(context, dao)
+    private val baseStore = SyncBaseStore(context)
+    private val _state = MutableStateFlow(SyncUiState())
+    val state: StateFlow<SyncUiState> = _state.asStateFlow()
+
+    private var initialized = false
+
+    /** Loads settings and mints this installation's identity once. Safe to call repeatedly. */
+    suspend fun initialize(defaultLocation: String, defaultDevice: String) {
+        val loaded = store.load()
+        val withIdentity = store.ensureIdentity(loaded, defaultLocation, defaultDevice)
+        if (withIdentity != loaded) store.save(withIdentity)
+        _state.value = _state.value.copy(config = withIdentity)
+        refreshLists()
+        initialized = true
+    }
+
+    suspend fun saveConfig(config: SyncConfig) {
+        val clean = store.ensureIdentity(config, config.locationName.ifBlank { "Main shop" }, config.deviceName.ifBlank { "This phone" })
+        store.save(clean)
+        _state.value = _state.value.copy(config = clean, error = "")
+        refreshLists()
+    }
+
+    suspend fun refreshLists() = withContext(Dispatchers.IO) {
+        _state.value = _state.value.copy(
+            locations = dao.getAllSyncLocations(),
+            requests = dao.getRequests().filter { it.resolved == 0 },
+        )
+    }
+
+    suspend fun sync(mode: SyncMode): SyncReport? = withContext(Dispatchers.IO) {
+        if (_state.value.busy) return@withContext null
+        _state.value = _state.value.copy(busy = true, error = "", progress = "Connecting…")
+        try {
+            val config = _state.value.config
+            val runner = SyncRunner(context, db, dao, bridge, store, config)
+            val report = runner.run(mode)
+            val saved = store.load()
+            _state.value = _state.value.copy(
+                busy = false,
+                progress = "",
+                config = saved,
+                lastMessage = report.message,
+                report = report,
+                error = "",
+            )
+            refreshLists()
+            report
+        } catch (error: Exception) {
+            _state.value = _state.value.copy(
+                busy = false,
+                progress = "",
+                error = error.message ?: error.toString(),
+                lastMessage = "",
+            )
+            null
+        }
+    }
+
+    /** Runs the hashing pass a photo added before sync needs, then the requested session. */
+    suspend fun syncWithImageIndex(mode: SyncMode): SyncReport? {
+        withContext(Dispatchers.IO) {
+            SyncImageStore.indexMissingHashes(context, dao, System.currentTimeMillis())
+        }
+        return sync(mode)
+    }
+
+    // ------------------------------------------------------------------ main-side actions
+
+    /**
+     * Applies a sub's catalogue proposal on main, exactly as the desktop does: main writes the
+     * record itself, so the change carries main's own seq and the request retires on its own. A
+     * delete proposal removes the record and leaves a tombstone.
+     */
+    suspend fun applyRequest(requestUuid: String): Boolean = withContext(Dispatchers.IO) {
+        val request = dao.getRequests().firstOrNull { it.uuid == requestUuid } ?: return@withContext false
+        val fields = runCatching { syncParseJson(request.fieldsJson) as? SyncObject }.getOrNull() ?: syncObject()
+        if (fields["deleted"] == true) {
+            deleteByKind(request.kind, request.targetUuid)
+            markResolved(request, 1)
+            refreshLists()
+            return@withContext true
+        }
+        val ok = when (request.kind) {
+            "product" -> applyProduct(request.targetUuid, fields)
+            "category" -> applyCategory(request.targetUuid, fields)
+            "tag" -> applyTag(request.targetUuid, fields)
+            "promo" -> applyPromo(request.targetUuid, fields)
+            "provider" -> applyProvider(request.targetUuid, fields)
+            "material" -> applyMaterial(request.targetUuid, fields)
+            "materialEntry" -> applyMaterialEntry(request.targetUuid, fields)
+            "materialEntryLine" -> applyMaterialEntryLine(request.targetUuid, fields)
+            "productMaterial" -> applyProductMaterial(request.targetUuid, fields)
+            "productTag" -> applyProductTag(request.targetUuid, fields)
+            else -> false
+        }
+        if (ok) markResolved(request, 1)
+        refreshLists()
+        ok
+    }
+
+    private suspend fun markResolved(request: SyncRequest, resolved: Int) {
+        dao.upsertRequest(request.copy(resolved = resolved, dirty = 1, at = System.currentTimeMillis()))
+    }
+
+    private suspend fun deleteByKind(kind: String, uuid: String) {
+        val table = when (kind) {
+            "product" -> "products"
+            "category" -> "categories"
+            "tag" -> "tags"
+            "promo" -> "promos"
+            "provider" -> "providers"
+            "material" -> "materials"
+            "materialEntry" -> "material_entries"
+            "materialEntryLine" -> "material_entry_lines"
+            "productMaterial" -> "product_materials"
+            else -> return
+        }
+        if (table == "material_entry_lines") {
+            dao.deleteMaterialEntryLineByUuid(uuid)
+            dao.insertTombstone(com.example.stockapplication.data.SyncTombstone(kind, uuid, System.currentTimeMillis(), 0L, "request", 1))
+            return
+        }
+        dao.deleteByUuid(table, uuid)
+    }
+
+    private suspend fun applyCategory(uuid: String, fields: SyncObject): Boolean {
+        val cur = dao.snapshotCategories().firstOrNull { it.uuid == uuid } ?: return false
+        dao.updateCategory(cur.copy(name = fields["name"].syncStr().ifEmpty { cur.name }))
+        return true
+    }
+
+    private suspend fun applyTag(uuid: String, fields: SyncObject): Boolean {
+        val cur = dao.snapshotTags().firstOrNull { it.uuid == uuid } ?: return false
+        dao.updateTag(cur.copy(name = fields["name"].syncStr().ifEmpty { cur.name }))
+        return true
+    }
+
+    private suspend fun applyProduct(uuid: String, fields: SyncObject): Boolean {
+        val cur = dao.snapshotProducts().firstOrNull { it.uuid == uuid } ?: return false
+        val categoryUuid = fields["categoryUuid"].syncStr()
+        val categoryId = dao.snapshotCategories().firstOrNull { it.uuid == categoryUuid }?.id ?: cur.categoryId
+        val hash = fields["imageHash"].syncStr()
+        dao.updateProduct(
+            cur.copy(
+                name = fields["name"].syncStr().ifEmpty { cur.name },
+                barcode = fields["barcode"].syncStr().ifEmpty { cur.barcode },
+                priceCents = if (fields.containsKey("priceCents")) fields["priceCents"].syncNum() else cur.priceCents,
+                categoryId = if (fields.containsKey("categoryUuid")) categoryId else cur.categoryId,
+                imageHash = if (fields.containsKey("imageHash")) hash else cur.imageHash,
+            )
+        )
+        return true
+    }
+
+    private suspend fun applyPromo(uuid: String, fields: SyncObject): Boolean {
+        val cur = dao.snapshotPromos().firstOrNull { it.uuid == uuid } ?: return false
+        val categoryUuid = fields["categoryUuid"].syncStr()
+        val categoryId = dao.snapshotCategories().firstOrNull { it.uuid == categoryUuid }?.id
+        val productIds = (fields["productUuids"] as? SyncArray).orEmpty()
+            .mapNotNull { u -> dao.snapshotProducts().firstOrNull { it.uuid == u.syncStr() }?.id }
+        dao.updatePromo(
+            cur.copy(
+                name = fields["name"].syncStr().ifEmpty { cur.name },
+                kind = runCatching { PromoKind.valueOf(fields["kind"].syncStr()) }.getOrDefault(cur.kind),
+                categoryId = if (fields.containsKey("categoryUuid")) categoryId else cur.categoryId,
+                productIdsCsv = if (fields.containsKey("productUuids")) productIds.joinToString(",") else cur.productIdsCsv,
+                thresholdQuantity = if (fields.containsKey("thresholdQuantity")) fields["thresholdQuantity"].syncNum().toInt() else cur.thresholdQuantity,
+                discountType = runCatching { DiscountType.valueOf(fields["discountType"].syncStr()) }.getOrDefault(cur.discountType),
+                discountPercentBasisPoints = if (fields.containsKey("discountPercentBasisPoints")) fields["discountPercentBasisPoints"].syncNum().toInt() else cur.discountPercentBasisPoints,
+                discountFixedCents = if (fields.containsKey("discountFixedCents")) fields["discountFixedCents"].syncNum() else cur.discountFixedCents,
+                enabled = if (fields.containsKey("enabled")) fields["enabled"].syncTruthy() else cur.enabled,
+            )
+        )
+        return true
+    }
+
+    private suspend fun applyProvider(uuid: String, fields: SyncObject): Boolean {
+        val cur = dao.snapshotProviders().firstOrNull { it.uuid == uuid } ?: return false
+        dao.updateProvider(
+            cur.copy(
+                name = fields["name"].syncStr().ifEmpty { cur.name },
+                phone = fields["phone"]?.let { fields["phone"].syncStr() } ?: cur.phone,
+                address = fields["address"]?.let { fields["address"].syncStr() } ?: cur.address,
+                notes = fields["notes"]?.let { fields["notes"].syncStr() } ?: cur.notes,
+            )
+        )
+        return true
+    }
+
+    private suspend fun applyMaterial(uuid: String, fields: SyncObject): Boolean {
+        val cur = dao.snapshotMaterials().firstOrNull { it.uuid == uuid } ?: return false
+        dao.updateMaterial(
+            cur.copy(
+                name = fields["name"].syncStr().ifEmpty { cur.name },
+                unit = if (fields.containsKey("unit")) MaterialUnit.fromId(fields["unit"].syncStr()) else cur.unit,
+                customUnit = fields["customUnit"]?.let { fields["customUnit"].syncStr() } ?: cur.customUnit,
+                notes = fields["notes"]?.let { fields["notes"].syncStr() } ?: cur.notes,
+                lowStockThreshold = if (fields.containsKey("lowStockThreshold")) fields["lowStockThreshold"].syncNum().toInt() else cur.lowStockThreshold,
+            )
+        )
+        return true
+    }
+
+    private suspend fun applyMaterialEntry(uuid: String, fields: SyncObject): Boolean {
+        val cur = dao.snapshotMaterialEntries().firstOrNull { it.uuid == uuid } ?: return false
+        val providerId = dao.snapshotProviders().firstOrNull { it.uuid == fields["providerUuid"].syncStr() }?.id
+        dao.updateMaterialEntry(
+            cur.copy(
+                providerId = if (fields.containsKey("providerUuid")) providerId else cur.providerId,
+                reference = fields["reference"]?.let { fields["reference"].syncStr() } ?: cur.reference,
+                note = fields["note"]?.let { fields["note"].syncStr() } ?: cur.note,
+            )
+        )
+        return true
+    }
+
+    private suspend fun applyMaterialEntryLine(uuid: String, fields: SyncObject): Boolean {
+        val cur = dao.snapshotMaterialEntryLines().firstOrNull { it.uuid == uuid } ?: return false
+        dao.updateMaterialEntryLineRecord(
+            cur.copy(
+                quantity = if (fields.containsKey("quantity")) fields["quantity"].syncNum().toInt() else cur.quantity,
+                unitCostCents = if (fields.containsKey("unitCostCents")) fields["unitCostCents"].syncNum() else cur.unitCostCents,
+                at = System.currentTimeMillis(),
+                dirty = 1,
+            )
+        )
+        return true
+    }
+
+    private suspend fun applyProductMaterial(uuid: String, fields: SyncObject): Boolean {
+        val cur = dao.snapshotProductMaterials().firstOrNull { it.uuid == uuid } ?: return false
+        dao.updateProductMaterial(
+            cur.copy(
+                quantityMilli = if (fields.containsKey("quantityMilli")) fields["quantityMilli"].syncNum() else cur.quantityMilli,
+                at = System.currentTimeMillis(),
+                dirty = 1,
+            )
+        )
+        return true
+    }
+
+    private suspend fun applyProductTag(linkUuid: String, fields: SyncObject): Boolean {
+        val productUuid = fields["productUuid"].syncStr()
+        val tagUuid = fields["tagUuid"].syncStr()
+        val product = dao.snapshotProducts().firstOrNull { it.uuid == productUuid } ?: return false
+        val tag = dao.snapshotTags().firstOrNull { it.uuid == tagUuid } ?: return false
+        dao.insertProductTag(com.example.stockapplication.data.ProductTag(product.id, tag.id))
+        return true
+    }
+
+    /**
+     * Sends units from this location to another one as a transfer proposal.
+     *
+     * The sender's count drops now; the receiver adds them when it accepts, then republishes its
+     * own absolute stock and acks the request. Nothing is moved twice because the receiver records
+     * the accepted uuid in the request row itself (docs/SYNC.md §6.13).
+     */
+    suspend fun sendTransfer(productUuid: String, toLocation: String, units: Int): Boolean {
+        if (units <= 0 || toLocation.isBlank()) return false
+        val config = _state.value.config
+        return withContext(Dispatchers.IO) {
+            var ok = false
+            db.withTransaction {
+                val product = dao.snapshotProducts().firstOrNull { it.uuid == productUuid } ?: return@withTransaction
+                if (product.quantity < units) return@withTransaction
+                dao.updateProductRecord(product.copy(quantity = product.quantity - units, stockAt = System.currentTimeMillis(), stockDirty = 1))
+                dao.upsertRequest(
+                    SyncRequest(
+                        uuid = SyncIds.recordUuid(),
+                        kind = "transfer",
+                        targetUuid = productUuid,
+                        fieldsJson = syncStableStringify(
+                            syncObjectOf(
+                                "to" to toLocation,
+                                "delta" to units.toLong(),
+                                "from" to config.locationId,
+                            )
+                        ),
+                        at = System.currentTimeMillis(),
+                        seq = 0L,
+                        deviceId = config.deviceId,
+                        locationId = config.locationId,
+                        note = "",
+                        resolved = 0,
+                        dirty = 1,
+                    )
+                )
+                ok = true
+            }
+            refreshLists()
+            ok
+        }
+    }
+
+    /** Accepts a transfer addressed to this location: adds the units and acks the request. */
+    suspend fun receiveTransfer(requestUuid: String): Boolean {
+        val config = _state.value.config
+        return withContext(Dispatchers.IO) {
+            var ok = false
+            db.withTransaction {
+                val request = dao.getRequests().firstOrNull { it.uuid == requestUuid } ?: return@withTransaction
+                if (request.kind != "transfer" || request.resolved == 1) return@withTransaction
+                val fields = runCatching { syncParseJson(request.fieldsJson) as? SyncObject }.getOrNull()
+                    ?: return@withTransaction
+                if (fields["to"].syncStr() != config.locationId) return@withTransaction
+                val delta = fields["delta"].syncNum().toInt()
+                if (delta <= 0) return@withTransaction
+                val product = dao.snapshotProducts().firstOrNull { it.uuid == request.targetUuid }
+                    ?: return@withTransaction
+                dao.updateProductRecord(
+                    product.copy(
+                        quantity = product.quantity + delta,
+                        stockAt = System.currentTimeMillis(),
+                        stockDirty = 1,
+                    )
+                )
+                dao.upsertRequest(request.copy(resolved = 1, dirty = 1, at = System.currentTimeMillis()))
+                ok = true
+            }
+            refreshLists()
+            ok
+        }
+    }
+
+    /** Forgets the hub identity but keeps this device's own ids and settings. */
+    suspend fun forgetHub() {
+        val config = _state.value.config.copy(hubId = "", lastSeq = 0L, lastSyncAt = 0L)
+        store.save(config)
+        /* The edit base describes that hub; keeping it would make the next hub's first diff lie. */
+        baseStore.save(null)
+        _state.value = _state.value.copy(config = config, lastMessage = "", error = "")
+    }
+
+    /** Called by the folder picker once the user grants access. */
+    fun folderDisplayName(uri: String): String = runCatching {
+        android.provider.DocumentsContract.getTreeDocumentId(Uri.parse(uri))
+    }.getOrDefault(uri)
+}

@@ -82,11 +82,14 @@ import com.example.stockapplication.data.InventoryViewMode
 import com.example.stockapplication.data.transfer.BackupServer
 import com.example.stockapplication.data.transfer.BackupTransfer
 import com.example.stockapplication.data.transfer.LocalAddress
+import com.example.stockapplication.data.sync.SyncMode
 import com.example.stockapplication.data.dayOrdersCsvFileName
 import com.example.stockapplication.data.dayOrdersToCsv
 import com.example.stockapplication.data.ordersCsvFileName
 import com.example.stockapplication.data.ordersToCsv
+import com.example.stockapplication.ui.components.ChangelogDialog
 import com.example.stockapplication.ui.components.ImportBackupDialog
+import com.example.stockapplication.ui.components.UpdateDialog
 import com.example.stockapplication.ui.screens.CategoryEditScreen
 import com.example.stockapplication.ui.screens.TagEditScreen
 import com.example.stockapplication.ui.screens.InventoryScreen
@@ -101,6 +104,7 @@ import com.example.stockapplication.ui.screens.SalesCartScreen
 import com.example.stockapplication.ui.screens.analytics.AnalyticsScreen
 import com.example.stockapplication.ui.screens.personalize.PersonalizeScreen
 import com.example.stockapplication.ui.screens.SettingsScreen
+import com.example.stockapplication.ui.screens.SyncScreen
 import com.example.stockapplication.ui.screens.supplies.SuppliesScreen
 import com.example.stockapplication.ui.screens.transfer.ReceiveState
 import com.example.stockapplication.ui.screens.transfer.TransferScreen
@@ -171,6 +175,10 @@ fun StockApp(
     val tags by viewModel.tags.collectAsStateWithLifecycle()
     val tagIdsByProduct by viewModel.tagIdsByProduct.collectAsStateWithLifecycle()
     val selectedTagIds by viewModel.selectedTagIds.collectAsStateWithLifecycle()
+    // Recipe and material data for the product editor. Collected once here rather than inside the
+    // editor's lambda, so reopening the editor does not re-subscribe on every recomposition.
+    val recipesByProduct by viewModel.recipesByProduct.collectAsStateWithLifecycle()
+    val materialRows by viewModel.materials.collectAsStateWithLifecycle()
 
     // Which category folder is open in the inventory's folder layout, or null for the grid.
     // Hoisted here rather than kept inside `InventoryScreen` so the back handler below can close
@@ -717,6 +725,67 @@ fun StockApp(
     // port open for exactly as long as the user is looking at the screen.
     var transferOpen by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = transferOpen) { transferOpen = false }
+
+    // ---- Multi-device sync -------------------------------------------------
+    // The manager is process-scoped (it is the one place settings, ids and the session live), so
+    // the panel can be closed and reopened without losing what the last sync reported. Nothing
+    // here runs on its own: the prompt asks, and the buttons on the panel are the only callers.
+    val syncManager = (context.applicationContext as com.example.stockapplication.StockApplication).syncManager
+    val syncUi by syncManager.state.collectAsStateWithLifecycle()
+    var syncOpen by rememberSaveable { mutableStateOf(false) }
+    var syncPrompted by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = syncOpen) { syncOpen = false }
+    LaunchedEffect(Unit) {
+        syncManager.initialize(
+            resources.getString(R.string.sync_default_location),
+            resources.getString(R.string.sync_default_device),
+        )
+    }
+
+    // ---- In-app updates ----------------------------------------------------
+    // The manager is process-scoped, so the dialog and any download survive a rotation. The
+    // automatic check runs once the main screen exists (not during onboarding) and is silent
+    // unless it finds something newer.
+    val updateManager =
+        (context.applicationContext as com.example.stockapplication.StockApplication).updateManager
+    val autoUpdateCheck by updateManager.autoCheckEnabled.collectAsStateWithLifecycle()
+
+    // ---- Post-update changelog ---------------------------------------------
+    // Separate from the updater: it runs on the first launch of a new version, whether that
+    // version was installed by the in-app updater or by hand. The notes are shown before the
+    // daily update check so an update dialog never covers the "what's new" popup.
+    val changelogManager =
+        (context.applicationContext as com.example.stockapplication.StockApplication).changelogManager
+    LaunchedEffect(Unit) {
+        // Let the branded startup screen finish before adding a dialog on top of it.
+        delay(3_000)
+        changelogManager.checkForChangelog()
+        delay(1_000)
+        updateManager.checkIfDue()
+    }
+
+    if (!syncPrompted && syncUi.config.enabled && syncUi.config.checkOnOpen &&
+        syncUi.config.hasHub && !syncUi.busy
+    ) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { syncPrompted = true },
+            title = { Text(stringResource(R.string.sync_prompt_title)) },
+            text = { Text(stringResource(R.string.sync_prompt_body)) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        syncPrompted = true
+                        scope.launch { syncManager.syncWithImageIndex(SyncMode.SYNC) }
+                    }
+                ) { Text(stringResource(R.string.sync_prompt_yes)) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { syncPrompted = true }) {
+                    Text(stringResource(R.string.sync_prompt_no))
+                }
+            },
+        )
+    }
 
     // Android 17 (API 37) blocks local network access for apps that target 37 until the user
     // grants ACCESS_LOCAL_NETWORK. Older releases keep the implicit access INTERNET already
@@ -1360,6 +1429,10 @@ fun StockApp(
                                 // write is in flight would just queue a second, redundant copy.
                                 isExporting = activeExports > 0,
                                 onOpenTransfer = { transferOpen = true },
+                                onOpenSync = { syncOpen = true },
+                                autoUpdateCheck = autoUpdateCheck,
+                                onAutoUpdateCheckChange = updateManager::setAutoCheckEnabled,
+                                onCheckForUpdates = { updateManager.check(manual = true) },
                             )
                         }
                     }
@@ -1412,6 +1485,15 @@ fun StockApp(
                     )
                 }
             }
+
+            // The updater is modal for the same reason the import dialog is: once a newer release
+            // has been found there is a decision to make (update now or later), and the download
+            // progress has to stay visible above whatever tab is open.
+            UpdateDialog(manager = updateManager)
+
+            // Rendered after the updater so a "what's new" popup is never hidden behind an
+            // update prompt on the same launch.
+            ChangelogDialog(manager = changelogManager)
 
             // The import confirmation floats above everything, like the report sheet: it is a
             // decision the user has to answer before anything else can be tapped, and restoring
@@ -1481,6 +1563,9 @@ fun StockApp(
                             tagIdsByProduct[it.id].orEmpty()
                         }.orEmpty(),
                         tagsEnabled = settings.tagsEnabled,
+                        // Empty for a new product, and for one that has never been costed.
+                        recipe = editingProduct?.let { recipesByProduct[it.id] }.orEmpty(),
+                        materials = materialRows,
                         onExportQrClick = { name, barcode -> exportQrLabel(name, barcode) },
                         onSave = { draft ->
                             saveDraftImage(draft, ownerId = 0L) { imagePath ->
@@ -1496,6 +1581,11 @@ fun StockApp(
                                     // extra argument: the tag write needs the product's new id,
                                     // which does not exist until the insert has happened.
                                     tagIds = draft.tagIds,
+                                    // Same reason: a recipe line needs the real product id, so
+                                    // the repository applies it after the insert.
+                                    recipe = draft.recipe.mapNotNull {
+                                        it.toProductMaterial(productId = 0L)
+                                    },
                                 )
                             }
                             isCreating = false
@@ -1519,6 +1609,13 @@ fun StockApp(
                             if (settings.tagsEnabled) {
                                 viewModel.setProductTags(product.id, draft.tagIds)
                             }
+                            // Costing has no on/off setting, so an empty recipe is a real
+                            // instruction to clear it — unlike tags, which are only written when
+                            // the feature is on.
+                            viewModel.setProductRecipe(
+                                product.id,
+                                draft.recipe.mapNotNull { it.toProductMaterial(product.id) },
+                            )
                             editingProductId = null
                         },
                         onDelete = { product -> viewModel.deleteProduct(product, context) },
@@ -1675,6 +1772,30 @@ fun StockApp(
                         onStopReceiving = { stopReceiving() },
                         onBack = { transferOpen = false },
                     )
+                }
+            }
+
+            // The sync panel. Same peer-of-the-editors shape as the transfer screen: reached from
+            // Config, returns there, and its manager is process-scoped so closing it never
+            // interrupts a session that is already running.
+            AnimatedContent(
+                targetState = syncOpen,
+                transitionSpec = {
+                    (fadeIn(animationSpec = editorEnter) +
+                        slideInVertically(
+                            animationSpec = editorSlide,
+                            initialOffsetY = { it / 8 }
+                        )) togetherWith fadeOut(animationSpec = editorExit)
+                },
+                modifier = if (syncOpen) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier.size(0.dp)
+                },
+                label = "sync"
+            ) { syncShowing ->
+                if (syncShowing) {
+                    SyncScreen(manager = syncManager, onBack = { syncOpen = false })
                 }
             }
 

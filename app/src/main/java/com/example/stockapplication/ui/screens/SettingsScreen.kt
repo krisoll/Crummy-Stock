@@ -25,6 +25,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
@@ -120,6 +122,13 @@ fun SettingsScreen(
     isExporting: Boolean,
     /** Opens the Wi-Fi transfer screen. */
     onOpenTransfer: () -> Unit = {},
+    /** Opens the multi-device sync panel. */
+    onOpenSync: () -> Unit = {},
+    /** Whether the app asks GitHub for a newer release at most once a day. */
+    autoUpdateCheck: Boolean = true,
+    onAutoUpdateCheckChange: (Boolean) -> Unit = {},
+    /** Runs a check immediately and shows the result, including "up to date". */
+    onCheckForUpdates: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val folderPicker = rememberLauncherForActivityResult(
@@ -566,6 +575,29 @@ fun SettingsScreen(
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.settings_transfer_open))
             }
+
+            // ---- Multi-device sync -------------------------------------------
+            HorizontalDivider()
+            Text(
+                stringResource(R.string.settings_sync_title),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                stringResource(R.string.settings_sync_description),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedButton(
+                onClick = onOpenSync,
+                enabled = !isExporting,
+                modifier = Modifier.fillMaxWidth(),
+                colors = outlinedButtonColors(),
+            ) {
+                Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.settings_sync_open))
+            }
         }
 
         HorizontalDivider()
@@ -574,6 +606,49 @@ fun SettingsScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+
+        // ---- App updates -----------------------------------------------------
+        SettingsSection(
+            title = stringResource(R.string.settings_updates_title),
+            description = stringResource(R.string.settings_updates_description)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onAutoUpdateCheckChange(!autoUpdateCheck) },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        stringResource(R.string.settings_updates_auto),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Text(
+                        stringResource(R.string.settings_updates_auto_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = autoUpdateCheck,
+                    onCheckedChange = onAutoUpdateCheckChange
+                )
+            }
+            OutlinedButton(
+                onClick = onCheckForUpdates,
+                modifier = Modifier.fillMaxWidth(),
+                colors = outlinedButtonColors(),
+            ) {
+                Icon(
+                    Icons.Default.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.settings_updates_check))
+            }
+        }
 
         // Separator above the social block: it is the one part of this page that has nothing to
         // do with running a shop, and the divider is what visually ends the settings.

@@ -54,6 +54,45 @@ class ProductSearchFilterTest {
     }
 
     @Test
+    fun matchesWordsInAnyOrder() {
+        // The exact name is "Diet Cola"; a shopkeeper may type the words the other way round.
+        assertTrue(matchesSearchQuery(dietCola, "cola diet"))
+        assertTrue(matchesSearchQuery(dietCola, "  cola   diet "))
+        assertFalse(matchesSearchQuery(cola, "cola diet"))
+    }
+
+    @Test
+    fun matchesAcrossNameBarcodeAndCategory() {
+        // One word from the category and one from the name both have to find their home.
+        assertTrue(matchesSearchQuery(dietCola, "drinks cola", categoryName = "Drinks"))
+        assertTrue(matchesSearchQuery(dietCola, "drinks 222", categoryName = "Drinks"))
+        assertFalse(matchesSearchQuery(dietCola, "drinks 222", categoryName = null))
+    }
+
+    @Test
+    fun ignoresAccentsInBothDirections() {
+        val cafe = product(4, "Café", barcode = "444")
+        assertTrue(matchesSearchQuery(cafe, "cafe"))
+        assertTrue(matchesSearchQuery(cafe, "CAFÉ"))
+        assertTrue(matchesSearchQuery(product(5, "Cafe", barcode = "555"), "café"))
+    }
+
+    @Test
+    fun searchMatchesCategoryName() {
+        val names = mapOf(10L to "Drinks", 20L to "Food")
+        assertEquals(
+            listOf("Cola", "Diet Cola"),
+            filterProducts(all, selectedCategoryId = null, query = "drinks", categoryNames = names)
+                .map { it.name },
+        )
+        assertEquals(
+            listOf("Bread"),
+            filterProducts(all, selectedCategoryId = null, query = "food", categoryNames = names)
+                .map { it.name },
+        )
+    }
+
+    @Test
     fun searchNarrowsTheWholeList() {
         val result = filterProducts(all, selectedCategoryId = null, query = "cola")
         assertEquals(listOf("Cola", "Diet Cola"), result.map { it.name })

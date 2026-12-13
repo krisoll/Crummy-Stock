@@ -20,6 +20,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         Material::class,
         MaterialEntry::class,
         MaterialEntryLine::class,
+        ProductMaterial::class,
+        SyncTombstone::class,
+        LocationStock::class,
+        SyncRequest::class,
+        SyncLocation::class,
+        SyncImage::class,
     ],
     version = StockDatabase.SCHEMA_VERSION,
     exportSchema = false
@@ -34,7 +40,7 @@ abstract class StockDatabase : RoomDatabase() {
          * expect. Must match the `version` above; kept as a constant so the exporter and the
          * `@Database` annotation cannot drift apart.
          */
-        const val SCHEMA_VERSION = 10
+        const val SCHEMA_VERSION = 13
 
         /**
          * The app's version name, read from the manifest so `build.gradle.kts` stays the single
@@ -258,6 +264,197 @@ abstract class StockDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v11 added product recipes: which materials a product is made from, and how much of each.
+         *
+         * Purely additive, like the supplies migration before it. No existing table or column
+         * changes, so an upgrade cannot lose a product, a sale or a purchase; a shop that never
+         * opens the cost section simply has an empty table.
+         *
+         * The foreign keys mirror [ProductMaterial]: deleting a product drops its recipe (the
+         * recipe is *of* that product and means nothing without it), while deleting a material
+         * only nulls the reference, because the line snapshots the name and unit and must stay
+         * readable as "this used a material that no longer exists".
+         */
+        internal val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `product_materials` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`productId` INTEGER NOT NULL, " +
+                        "`materialId` INTEGER, " +
+                        "`materialName` TEXT NOT NULL, " +
+                        "`unit` TEXT NOT NULL, " +
+                        "`customUnit` TEXT NOT NULL, " +
+                        "`quantityMilli` INTEGER NOT NULL, " +
+                        "FOREIGN KEY(`productId`) REFERENCES `products`(`id`) " +
+                        "ON UPDATE NO ACTION ON DELETE CASCADE, " +
+                        "FOREIGN KEY(`materialId`) REFERENCES `materials`(`id`) " +
+                        "ON UPDATE NO ACTION ON DELETE SET NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "`index_product_materials_productId_materialId` " +
+                        "ON `product_materials` (`productId`, `materialId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_product_materials_materialId` " +
+                        "ON `product_materials` (`materialId`)"
+                )
+            }
+        }
+
+        /**
+         * v12 adds the multi-device sync envelope to every synced row, plus the four sync tables.
+         *
+         * Purely additive, exactly like every migration before it, and deliberately split in two:
+         *
+         *  - three columns on the ten synced tables — `uuid` (global identity, docs/SYNC.md §2),
+         *    `at` (last change the record admits to, §5) and `dirty` (an unpushed local edit,
+         *    §6.11). Each is `NOT NULL` with a default that describes history correctly: a row that
+         *    predates sync has no uuid yet (backfilled on first launch by
+         *    [com.example.stockapplication.data.StockRepository.assignMissingUuids], because SQLite
+         *    cannot call a UUID generator from DDL — §3), never-admitted timestamp 0, and clean.
+         *  - the sync tables: [SyncTombstone], [LocationStock], [SyncRequest], [SyncLocation].
+         *
+         * It deliberately creates no index on the new uuid columns: Room cannot express a partial
+         * unique index (`WHERE uuid <> ''`), and its schema validation compares the index set
+         * exactly, so such an index would make every upgraded database fail to open. A non-empty
+         * uuid is unique because [SyncIds] mints it, and a duplicate would be a bug rather than
+         * something a database constraint could repair.
+         */
+        internal val MIGRATION_11_12 = object : Migration(11, 12) {            override fun migrate(db: SupportSQLiteDatabase) {
+                // Every table that holds a synced record. product_tags and material_entry_lines are
+                // absent on purpose: they travel inside their parent record, not as their own rows.
+                val syncedTables = arrayOf(
+                    "products",
+                    "categories",
+                    "tags",
+                    "promos",
+                    "providers",
+                    "materials",
+                    "material_entries",
+                    "product_materials",
+                    "sales",
+                    "sale_orders",
+                )
+                syncedTables.forEach { table ->
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `uuid` TEXT NOT NULL DEFAULT ''")
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `at` INTEGER NOT NULL DEFAULT 0")
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `dirty` INTEGER NOT NULL DEFAULT 0")
+                    // No index on uuid. A *partial* unique index cannot be expressed in Room's
+                    // entity metadata, and Room validates the set of indices exactly, so creating
+                    // one here would make every upgraded database fail its first open. Identity is
+                    // minted by code (SyncIds) and duplicate uuids are a bug that a unique index
+                    // could only turn into a failed insert, not prevent.
+                }
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sync_tombstones` (" +
+                        "`kind` TEXT NOT NULL, " +
+                        "`uuid` TEXT NOT NULL, " +
+                        "`at` INTEGER NOT NULL, " +
+                        "`seq` INTEGER NOT NULL, " +
+                        "`reason` TEXT NOT NULL DEFAULT '', " +
+                        "`dirty` INTEGER NOT NULL DEFAULT 1, " +
+                        "PRIMARY KEY(`kind`, `uuid`))"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_sync_tombstones_uuid` " +
+                        "ON `sync_tombstones` (`uuid`)"
+                )
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `location_stock` (" +
+                        "`productUuid` TEXT NOT NULL, " +
+                        "`locationId` TEXT NOT NULL, " +
+                        "`quantity` INTEGER NOT NULL, " +
+                        "`at` INTEGER NOT NULL, " +
+                        "`seq` INTEGER NOT NULL, " +
+                        "`reason` TEXT NOT NULL DEFAULT '', " +
+                        "PRIMARY KEY(`productUuid`, `locationId`))"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_location_stock_locationId` " +
+                        "ON `location_stock` (`locationId`)"
+                )
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sync_requests` (" +
+                        "`uuid` TEXT NOT NULL, " +
+                        "`kind` TEXT NOT NULL, " +
+                        "`targetUuid` TEXT NOT NULL, " +
+                        "`fieldsJson` TEXT NOT NULL, " +
+                        "`at` INTEGER NOT NULL, " +
+                        "`seq` INTEGER NOT NULL, " +
+                        "`deviceId` TEXT NOT NULL, " +
+                        "`locationId` TEXT NOT NULL, " +
+                        "`note` TEXT NOT NULL DEFAULT '', " +
+                        "`resolved` INTEGER NOT NULL DEFAULT 0, " +
+                        "PRIMARY KEY(`uuid`))"
+                )
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sync_locations` (" +
+                        "`locationId` TEXT NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`role` TEXT NOT NULL, " +
+                        "`deviceId` TEXT NOT NULL DEFAULT '', " +
+                        "`lastSeenAt` INTEGER NOT NULL DEFAULT 0, " +
+                        "`note` TEXT NOT NULL DEFAULT '', " +
+                        "`payloadJson` TEXT NOT NULL DEFAULT '', " +
+                        "PRIMARY KEY(`locationId`))"
+                )
+            }
+        }
+
+        /**
+         * v13 separates catalogue dirtiness from stock dirtiness and finishes the sync envelope.
+         *
+         * The split is the whole point: on a sub a count change must travel as stock, not as a
+         * proposal to rewrite the catalogue, and a rename must not look like a stock push
+         * (docs/SYNC.md §6.11). Adding the three flags to `products` (rather than keeping them in
+         * preferences) keeps them in the same transaction as the count itself, so a crash cannot
+         * leave the two disagreeing.
+         *
+         * It also fills the two gaps v12 deliberately left: a purchase line needs its own identity
+         * to cross the hub (it is a catalogue row in the rev vocabulary), and an order needs to
+         * remember which location rang it up. Both are additive with defaults.
+         */
+        internal val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `stockSeq` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `stockAt` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `stockDirty` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `imageHash` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `sale_orders` ADD COLUMN `locationId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `material_entry_lines` ADD COLUMN `uuid` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `material_entry_lines` ADD COLUMN `at` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `material_entry_lines` ADD COLUMN `dirty` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `sync_requests` ADD COLUMN `dirty` INTEGER NOT NULL DEFAULT 0")
+                // Drop the partial unique indices an earlier v12 build created; Room's schema
+                // validation cannot describe a partial index, so their presence would stop the
+                // upgraded database from opening. Nothing depends on them for correctness.
+                listOf(
+                    "products", "categories", "tags", "promos", "providers", "materials",
+                    "material_entries", "product_materials", "sales", "sale_orders",
+                ).forEach { table ->
+                    db.execSQL("DROP INDEX IF EXISTS `idx_${table}_uuid`")
+                }
+                db.execSQL("DROP INDEX IF EXISTS `idx_material_entry_lines_uuid`")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sync_images` (" +
+                        "`hash` TEXT NOT NULL, " +
+                        "`ext` TEXT NOT NULL DEFAULT 'jpg', " +
+                        "`bytes` INTEGER NOT NULL DEFAULT 0, " +
+                        "`at` INTEGER NOT NULL DEFAULT 0, " +
+                        "`seq` INTEGER NOT NULL DEFAULT 0, " +
+                        "`dirty` INTEGER NOT NULL DEFAULT 0, " +
+                        "PRIMARY KEY(`hash`))"
+                )
+            }
+        }
+
         fun get(context: Context): StockDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -269,7 +466,9 @@ abstract class StockDatabase : RoomDatabase() {
                     // v5 added SaleOrder.cardFeeFixedCents; v6 added SaleOrder.note; v7 added the
                     // promos table and the promo columns on sale_orders; v8 added the tags and
                     // product_tags tables; v9 added providers, materials and purchase entries;
-                    // v10 added Product.favourite.
+                    // v10 added Product.favourite; v11 added the product_materials recipe table;
+                    // v12 added the sync envelope (uuid/at/dirty) and the sync tables; v13 split
+                    // stock dirtiness from catalogue dirtiness and added the image index.
                     // All changes are additive with defaults, so dropping and rebuilding would
                     // lose history; fall back to destructive migration only if an older,
                     // incompatible schema is found.
@@ -280,6 +479,9 @@ abstract class StockDatabase : RoomDatabase() {
                         MIGRATION_7_8,
                         MIGRATION_8_9,
                         MIGRATION_9_10,
+                        MIGRATION_10_11,
+                        MIGRATION_11_12,
+                        MIGRATION_12_13,
                     )
                     .fallbackToDestructiveMigration(dropAllTables = false)
                     .build().also { instance = it }

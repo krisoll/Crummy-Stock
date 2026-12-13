@@ -24,6 +24,9 @@ import com.example.stockapplication.data.Promo
 import com.example.stockapplication.data.Sale
 import com.example.stockapplication.data.SaleOrder
 import com.example.stockapplication.data.SaleResult
+import com.example.stockapplication.data.MaterialRow
+import com.example.stockapplication.data.ProductMaterial
+import com.example.stockapplication.data.ProductRecipeLine
 import com.example.stockapplication.data.RenameCategoryResult
 import com.example.stockapplication.data.StockRepository
 import com.example.stockapplication.data.Tag
@@ -32,6 +35,7 @@ import com.example.stockapplication.data.groupOrdersByDay
 import com.example.stockapplication.data.groupProductsByCategory
 import com.example.stockapplication.data.groupSalesByDay
 import com.example.stockapplication.data.matchesAnyTag
+import com.example.stockapplication.data.matchesSearchQuery
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -121,17 +125,22 @@ data class InventoryUiState(
         get() = groupProductsByCategory(visibleProducts, categories)
 
     val visibleProducts: List<Product>
-        get() = products.filter { product ->
-            val matchesFilter = when (filter) {
-                InventoryFilter.ALL -> true
-                InventoryFilter.LOW -> product.isLowStock
-                InventoryFilter.OUT -> product.isOutOfStock
+        get() {
+            val categoryNames = categories.associate { it.id to it.name }
+            return products.filter { product ->
+                val matchesFilter = when (filter) {
+                    InventoryFilter.ALL -> true
+                    InventoryFilter.LOW -> product.isLowStock
+                    InventoryFilter.OUT -> product.isOutOfStock
+                }
+                val matchesQuery = matchesSearchQuery(
+                    product,
+                    searchQuery,
+                    product.categoryId?.let { categoryNames[it] },
+                )
+                matchesFilter && matchesQuery &&
+                    matchesAnyTag(product, selectedTagIds, tagIdsByProduct)
             }
-            val matchesQuery = searchQuery.isBlank() ||
-                product.name.contains(searchQuery, ignoreCase = true) ||
-                product.barcode.contains(searchQuery, ignoreCase = true)
-            matchesFilter && matchesQuery &&
-                matchesAnyTag(product, selectedTagIds, tagIdsByProduct)
         }
 
     val totalUnits: Int get() = products.sumOf { it.quantity }
@@ -411,6 +420,8 @@ class InventoryViewModel(private val repository: StockRepository) : ViewModel() 
         categoryId: Long? = null,
         imagePath: String? = null,
         tagIds: Set<Long> = emptySet(),
+        /** Recipe chosen in the form; applied only when this creates a new product. */
+        recipe: List<ProductMaterial> = emptyList(),
     ) {
         viewModelScope.launch {
             runCatching {
@@ -424,6 +435,7 @@ class InventoryViewModel(private val repository: StockRepository) : ViewModel() 
                     categoryId = categoryId,
                     imagePath = imagePath,
                     tagIds = tagIds,
+                    recipe = recipe,
                 )
             }
                 .onSuccess { result ->
@@ -623,6 +635,39 @@ class InventoryViewModel(private val repository: StockRepository) : ViewModel() 
     fun setProductTags(productId: Long, tagIds: Set<Long>) {
         viewModelScope.launch {
             runCatching { repository.setTagsForProduct(productId, tagIds) }
+                .onFailure {
+                    _messages.value = InventoryMessage.Res(R.string.message_could_not_save)
+                }
+        }
+    }
+
+    /** The materials catalogue, for the recipe picker in the product editor. */
+    val materials: StateFlow<List<MaterialRow>> = repository.materials.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        emptyList(),
+    )
+
+    /**
+     * Every product's recipe, keyed by product id.
+     *
+     * One map rather than a flow per product: the editor opens one product at a time, and the
+     * inventory list may want to show cost on many rows, so grouping once here keeps both callers
+     * trivial. A shop has tens of recipes, so the whole table is cheap to hold.
+     */
+    val recipesByProduct: StateFlow<Map<Long, List<ProductRecipeLine>>> = repository.recipes
+        .map { lines -> lines.groupBy { it.line.productId } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    /**
+     * Replaces a product's recipe from the editor.
+     *
+     * The drafts are converted here rather than in the screen so the same validation — a line needs
+     * a positive quantity to be worth saving — applies however the editor is reached.
+     */
+    fun setProductRecipe(productId: Long, recipe: List<ProductMaterial>) {
+        viewModelScope.launch {
+            runCatching { repository.setRecipeForProduct(productId, recipe) }
                 .onFailure {
                     _messages.value = InventoryMessage.Res(R.string.message_could_not_save)
                 }

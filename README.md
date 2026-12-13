@@ -14,7 +14,7 @@
 
 An offline-first stock and sales tracker for a small shop, built with Jetpack Compose.
 
-Everything lives on the device. There is no account, no backend, no analytics and no crash reporting — the only network traffic the app can produce is an explicitly-started backup transfer between two devices on the same Wi-Fi.
+Everything lives on the device by default. There is no account, no CrummyStock backend, no analytics and no crash reporting. Optional multi-device sync can write stock and sales to a private repository or shared folder you control; otherwise the app uses the network only for a Wi-Fi backup transfer and the update check, which you can turn off.
 
 It is the mobile companion to the **Crummy Stock Desktop** app, and the two can exchange backups over Wi-Fi.
 
@@ -28,11 +28,14 @@ It is the mobile companion to the **Crummy Stock Desktop** app, and the two can 
 - **Sales** — a cart that applies promotions automatically, with receipt rendering, undo, and cancellable sales.
 - **Promotions** — category- or product-scoped discounts, either a fixed amount or a percentage, with optional start/end scheduling.
 - **Supplies** — materials, providers and purchase entries with cost tracking.
+- **Costing** — add the materials a product is made from and see its cost and margin at the latest purchase prices.
+- **Multi-device sync** — keep a main inventory and its branches on the same stock through a private GitHub repository or a shared folder, with per-location stock, sales, and branch catalogue requests.
 - **Reports** — daily and ranged reports, charts, and CSV/JSON export.
 - **Backup** — a full export/import archive, plus device-to-device transfer over the local network.
+- **Updates** — checks the project's GitHub releases at most once a day, verifies the APK's checksum and signing certificate, installs it through Android's package installer, and shows a one-time "What's new" popup afterwards.
 - **Customisation** — the whole app can be repainted and re-typeset to match your shop. See [Customisation](#customisation).
 - **English and Spanish** — per-app language selection, independent of the system locale.
-- **No telemetry** — nothing about you or your shop ever leaves the device unless you export it.
+- **No telemetry** — nothing about you or your shop ever leaves the device unless you export or sync it. The only automatic request is the update check, which sends no shop data and can be turned off.
 
 ## Screenshots
 
@@ -116,8 +119,48 @@ and fill it in — that file is git-ignored. See [`CONTRIBUTING.md`](CONTRIBUTIN
 ./gradlew app:bundleRelease     # .aab for Play
 ```
 
-> **Data is local to this device.** Uninstalling the app, or clearing its storage,
-> removes the shop's records. Export a backup regularly.
+> **Data is local to this device by default.** Uninstalling the app, or clearing its storage,
+> removes the shop's records from the phone. If sync is enabled, the hub keeps its own copy;
+> delete that separately. Export a backup regularly.
+
+## Updates
+
+The APK is distributed through [GitHub Releases](https://github.com/krisoll/Crummy-Stock/releases).
+**Config → App updates** can check immediately, and by default the app also checks once a day
+when it opens. The check asks GitHub's public API for the latest release and sends no shop data;
+a download starts only when you tap Update.
+
+The updater can only update builds that already contain it. The first release that ships this
+feature has to be installed once by hand (or through a tool such as Obtainium); after that, later
+releases are offered in-app.
+
+Every download is verified before Android sees it: the app compares it with the SHA-256 digest
+GitHub reports for the asset and checks that the APK is signed with the same key as the installed
+app. A file that fails either check is discarded. Android then asks for the usual "install
+unknown apps" permission the first time. This also means a debug build (signed with the debug
+key) will correctly refuse a release APK; test the updater with a signed release build.
+
+On the first launch of a new version, a **What's new** popup shows that release's notes once.
+When the update came through the app, the notes are saved before the installer opens and work
+offline; a hand-installed update fetches them from GitHub, with a generic fallback if the device
+is offline. The popup uses the GitHub release body, so maintainers should write the user-facing
+features and fixes there (Markdown headings and bullets are displayed as readable text).
+
+Automatic updates depend on releases being signed with the same key and carrying a higher
+`versionCode` than the previous one. The release workflow does both from the tag; see
+[`CONTRIBUTING.md`](CONTRIBUTING.md#publishing-a-release).
+
+## Multi-device sync
+
+**Config → Sync between devices** turns a phone into either the main inventory or a branch. The
+hub is a private GitHub repository (a fine-grained token with Contents read and write) or a shared
+folder you pick. Nothing is uploaded until you press **Sync now**; the optional launch prompt never
+syncs on its own.
+
+The main inventory owns products, prices, categories, promos and photos. A branch owns its stock
+and sales; its catalogue edits reach main as requests to apply. Product photos travel by content
+hash, so the same picture is stored once and never uploaded twice. The GitHub access token is kept
+in a separate private preference file, excluded from Android backup and from CrummyStock backups.
 
 ## Architecture
 
@@ -126,7 +169,9 @@ The app is a single-module Compose application with a deliberately small depende
 ```
 app/src/main/java/com/example/stockapplication/
 ├── data/            domain models, Room database, repository, import/export
-│   └── transfer/    local-network backup server and uploader
+│   ├── sync/        device sync engine, GitHub and folder transports
+│   ├── transfer/    local-network backup server and uploader
+│   └── update/      GitHub release check, APK download and verification
 └── ui/
     ├── components/  shared composables (dialogs, pickers, charts, scanner)
     ├── screens/     one package per feature area
@@ -159,6 +204,7 @@ Two things worth knowing before changing anything:
 | `app/src/main/assets/crummy_stock/` | Sale animation artwork |
 | `app/src/main/assets/font-licences/` | SIL OFL texts for the bundled typefaces |
 | `docs/screenshots/` | README screenshots |
+| `docs/SYNC.md` | Multi-device sync setup and data model |
 | `docs/supplies-materials-plan.md` | Design notes for the supplies feature |
 | `scripts/fetch-font-licences.ps1` | One-off licence fetch helper |
 
@@ -172,7 +218,7 @@ Crummy Stock Android is designed as a companion to the Crummy Stock Desktop app.
 
 ## Privacy
 
-Crummy Stock Android is local-first: there are no accounts, no backend, no analytics, and no crash reporting. Read the [Privacy Policy](https://krisoll.github.io/Crummy-Stock/privacy.html) for details on what the app stores, the permissions it uses, how backups are handled, and your rights.
+Crummy Stock Android is local-first: there are no accounts, no CrummyStock backend, no analytics, and no crash reporting. Read the [Privacy Policy](https://krisoll.github.io/Crummy-Stock/privacy.html) for details on what the app stores, the permissions it uses, how backups and optional sync are handled, and your rights.
 
 ## License
 

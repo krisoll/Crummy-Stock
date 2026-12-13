@@ -106,7 +106,12 @@ object JsonImport {
             materials = materials,
             materialEntries = materialEntries,
             materialEntryLines = keptMaterialLines,
+            productMaterials = readProductMaterials(data.objArray("productMaterials")),
             promos = promos,
+            syncTombstones = readSyncTombstones(data.objArray("syncTombstones"), notes),
+            locationStock = readLocationStock(data.objArray("locationStock"), notes),
+            syncRequests = readSyncRequests(data.objArray("syncRequests"), notes),
+            syncLocations = readSyncLocations(data.objArray("syncLocations")),
         )
     }
 
@@ -296,6 +301,10 @@ object JsonImport {
                 },
                 quantity = quantity,
                 unitCostCents = unitCostCents,
+                // Identity travels so a restore does not renumber the line on the hub; `at` is the
+                // record's own timestamp, not the file's.
+                uuid = row.string("uuid").orEmpty(),
+                at = row.long("at") ?: 0L,
             )
             // Nested is read first and wins over the flat duplicate.
             byId.getOrPut(id) { line }
@@ -423,6 +432,136 @@ object JsonImport {
             val tagId = row.long("tagId") ?: return@mapNotNull null
             ProductTag(productId = productId, tagId = tagId)
         }.distinct()
+
+    /**
+     * Reads the `productMaterials` array — product recipes.
+     *
+     * A missing array means the file predates recipes, which is an empty list rather than an
+     * error. Quiet about lines that lose their anchor for the same reason as [readProductTags]:
+     * [StockDao.restore] drops a recipe whose product did not survive, and narrating that would
+     * bury the rows the user actually cares about.
+     *
+     * The unit is resolved the same way [Material] is: a value from a newer build is preserved as
+     * the custom label rather than collapsing to "piece", so a recipe keeps its meaning even when
+     * this build does not recognise the unit.
+     */
+    private fun readProductMaterials(rows: List<Map<String, Any?>>): List<ProductMaterial> =
+        rows.mapNotNull { row ->
+            val productId = row.long("productId") ?: return@mapNotNull null
+            val materialName = row.string("materialName")?.trim().orEmpty()
+            if (materialName.isEmpty()) return@mapNotNull null
+
+            val rawUnit = row.string("unit")?.trim().orEmpty()
+            val knownUnit = MaterialUnit.entries.firstOrNull {
+                it.name.equals(rawUnit, ignoreCase = true)
+            }
+            val customUnit = row.string("customUnit")?.trim().orEmpty()
+
+            ProductMaterial(
+                id = row.long("id") ?: 0L,
+                productId = productId,
+                materialId = row.long("materialId"),
+                materialName = materialName,
+                unit = knownUnit ?: MaterialUnit.OTHER,
+                customUnit = customUnit.ifEmpty {
+                    if (knownUnit == null && rawUnit.isNotEmpty()) rawUnit else ""
+                },
+                // Negative quantities are nonsense; a corrupt or hand-edited file must not
+                // produce a recipe that subtracts from the product's cost.
+                quantityMilli = (row.long("quantityMilli") ?: 0L).coerceAtLeast(0L),
+            )
+        }
+
+    /**
+     * Reads the `syncTombstones` array. A missing one means the file predates sync; a row
+     * without the two key fields is skipped rather than aborting the restore, because one
+     * unreadable tombstone must not cost the user their products.
+     */
+    private fun readSyncTombstones(
+        rows: List<Map<String, Any?>>,
+        notes: Notes,
+    ): List<SyncTombstone> = rows.mapIndexedNotNull { index, row ->
+        val kind = row.string("kind")?.trim().orEmpty()
+        val uuid = row.string("uuid")?.trim().orEmpty()
+        if (kind.isEmpty() || uuid.isEmpty()) {
+            notes.skip("tombstone #$index", "no kind or uuid")
+            return@mapIndexedNotNull null
+        }
+        SyncTombstone(
+            kind = kind,
+            uuid = uuid,
+            at = row.long("at") ?: 0L,
+            seq = (row.long("seq") ?: 0L).coerceAtLeast(0L),
+            reason = row.string("reason").orEmpty(),
+            // A restore is an explicit statement about this shop, so the delete is offered to
+            // the hub from this device too (docs/SYNC.md §7.1).
+            dirty = 1,
+        )
+    }
+
+    /** Reads the `locationStock` array; a row without its two keys is unusable and skipped. */
+    private fun readLocationStock(
+        rows: List<Map<String, Any?>>,
+        notes: Notes,
+    ): List<LocationStock> = rows.mapIndexedNotNull { index, row ->
+        val productUuid = row.string("productUuid")?.trim().orEmpty()
+        val locationId = row.string("locationId")?.trim().orEmpty()
+        if (productUuid.isEmpty() || locationId.isEmpty()) {
+            notes.skip("stock #$index", "no product or location")
+            return@mapIndexedNotNull null
+        }
+        LocationStock(
+            productUuid = productUuid,
+            locationId = locationId,
+            quantity = row.int("quantity") ?: 0,
+            at = row.long("at") ?: 0L,
+            seq = (row.long("seq") ?: 0L).coerceAtLeast(0L),
+            reason = row.string("reason").orEmpty(),
+        )
+    }
+
+    /**
+     * Reads the `syncRequests` array. `fieldsJson` is kept as text rather than parsed here: the
+     * proposal may carry fields this build does not know, and main decides what to apply.
+     */
+    private fun readSyncRequests(
+        rows: List<Map<String, Any?>>,
+        notes: Notes,
+    ): List<SyncRequest> = rows.mapIndexedNotNull { index, row ->
+        val uuid = row.string("uuid")?.trim().orEmpty()
+        if (uuid.isEmpty()) {
+            notes.skip("request #$index", "no uuid")
+            return@mapIndexedNotNull null
+        }
+        SyncRequest(
+            uuid = uuid,
+            kind = row.string("kind")?.trim().orEmpty().ifEmpty { SyncKinds.PRODUCT },
+            targetUuid = row.string("targetUuid").orEmpty(),
+            fieldsJson = row.string("fieldsJson").orEmpty().ifEmpty { "{}" },
+            at = row.long("at") ?: 0L,
+            seq = (row.long("seq") ?: 0L).coerceAtLeast(0L),
+            deviceId = row.string("deviceId").orEmpty(),
+            locationId = row.string("locationId").orEmpty(),
+            note = row.string("note").orEmpty(),
+            resolved = if ((row.int("resolved") ?: 0) != 0) 1 else 0,
+        )
+    }
+
+    /** Reads the `syncLocations` array, the hub's location registry mirrored for display. */
+    private fun readSyncLocations(rows: List<Map<String, Any?>>): List<SyncLocation> =
+        rows.mapNotNull { row ->
+            val locationId = row.string("locationId")?.trim().orEmpty()
+            if (locationId.isEmpty()) return@mapNotNull null
+            SyncLocation(
+                locationId = locationId,
+                name = row.string("name").orEmpty(),
+                role = row.string("role").orEmpty().ifEmpty { SyncRoleMain },
+                deviceId = row.string("deviceId").orEmpty(),
+                lastSeenAt = row.long("lastSeenAt") ?: 0L,
+                note = row.string("note").orEmpty(),
+                payloadJson = row.string("payloadJson").orEmpty(),
+            )
+        }
 
     /**
      * Reads the `promos` array. A missing one means "this file predates promos" or "the exporter
@@ -923,8 +1062,25 @@ data class BackupContents(
     val materialEntries: List<MaterialEntry> = emptyList(),
     /** Purchase lines belonging to [materialEntries]. */
     val materialEntryLines: List<MaterialEntryLine> = emptyList(),
+    /**
+     * Product recipes, or empty when the file predates them.
+     *
+     * Empty is ambiguous on its own — an old file and a file from a shop that has written no
+     * recipes both read as empty — but that is the correct meaning either way: restoring a file
+     * without recipes leaves the target with the recipes it already had, which is the same rule
+     * tags follow. See [StockDao.restore].
+     */
+    val productMaterials: List<ProductMaterial> = emptyList(),
     /** Promo rules, or empty when the file predates promos or omitted them. */
     val promos: List<Promo> = emptyList(),
+    /** Locally recorded deletes, or empty when the file predates sync (docs/SYNC.md §7.1). */
+    val syncTombstones: List<SyncTombstone> = emptyList(),
+    /** Per-location stock as the hub last saw it. */
+    val locationStock: List<LocationStock> = emptyList(),
+    /** Catalog proposals waiting on main. */
+    val syncRequests: List<SyncRequest> = emptyList(),
+    /** The hub's location registry, mirrored for display. */
+    val syncLocations: List<SyncLocation> = emptyList(),
 ) {
     val isEmpty: Boolean
         get() = categories.isEmpty() &&

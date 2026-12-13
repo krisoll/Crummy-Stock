@@ -25,6 +25,20 @@ val keystoreProperties = Properties().apply {
     }
 }
 
+/**
+ * Release version, overridable from the command line.
+ *
+ * The release workflow derives both values from the git tag (`v1.2.3` becomes name `1.2.3`
+ * and code `1002003`) and passes them as `-PversionName=... -PversionCode=...`. Local builds keep
+ * the checked-in defaults below, so a fresh clone still builds without any arguments.
+ *
+ * The code is deliberately not inferred here: a release that ships a newer name with an old
+ * code fails with INSTALL_FAILED_VERSION_DOWNGRADE, and the updater refuses that APK before the
+ * user ever sees the installer. The formula lives in `.github/workflows/release.yml`.
+ */
+val releaseVersionName = providers.gradleProperty("versionName").orNull
+val releaseVersionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull()
+
 android {
     namespace = "com.example.stockapplication"
     compileSdk {
@@ -51,10 +65,18 @@ android {
         applicationId = "com.krisoll.crummystock"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = releaseVersionCode ?: 1_010_000
+        versionName = releaseVersionName ?: "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        /**
+         * The repository the in-app updater asks for releases. A fork needs to change this: its
+         * builds are signed with a different key, so offering upstream's APK would fail the
+         * signature check (which is the point — it must never replace the app with someone
+         * else's build).
+         */
+        buildConfigField("String", "UPDATE_REPOSITORY", "\"krisoll/Crummy-Stock\"")
     }
 
     /**

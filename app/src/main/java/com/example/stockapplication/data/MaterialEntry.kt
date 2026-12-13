@@ -41,6 +41,16 @@ data class MaterialEntry(
     /** Sum of the line totals, in cents. Stored so history is a fixed fact. */
     val totalCents: Long,
     val lineCount: Int,
+    /**
+     * Global identity for sync (docs/SYNC.md §2). [entryId] is a stable business key locally, but a
+     * different device generating the same timestamp-based id would collide across the hub — merge
+     * identity is the uuid, so entries carry one too.
+     */
+    val uuid: String = "",
+    /** Epoch millis of the last change this record admits to (§5). */
+    val at: Long = 0L,
+    /** 1 while an edit here has not been committed to the hub (§6.11). Local-only flag. */
+    val dirty: Int = 0,
 )
 
 /**
@@ -82,6 +92,12 @@ data class MaterialEntryLine(
     val customUnit: String = "",
     val quantity: Int,
     val unitCostCents: Long,
+    /** Global identity for sync (docs/SYNC.md §2); empty until the schema-13 backfill or a write. */
+    val uuid: String = "",
+    /** Epoch millis of the last change this record admits to (§5). */
+    val at: Long = 0L,
+    /** 1 while an edit here has not been committed to the hub (§6.11). Local-only flag. */
+    val dirty: Int = 0,
 ) {
     val totalCents: Long get() = quantity.toLong() * unitCostCents
 }

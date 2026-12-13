@@ -99,6 +99,26 @@ data class DatabaseSnapshot(
     val materials: List<Material> = emptyList(),
     val materialEntries: List<MaterialEntry> = emptyList(),
     val materialEntryLines: List<MaterialEntryLine> = emptyList(),
+    /**
+     * Product recipes — which materials each product is made from.
+     *
+     * Exported always, for the same reason as tags: the file is meant to be a complete copy of the
+     * data, and leaving recipes out would let a backup silently destroy another device's costing
+     * when it was restored over.
+     */
+    val productMaterials: List<ProductMaterial> = emptyList(),
+    /**
+     * Locally recorded deletes (docs/SYNC.md §7.1). Exported always, like tags: the file is one
+     * explicit statement of the shop's data, and a device that restored over without them would
+     * resurrect things its owner deleted.
+     */
+    val syncTombstones: List<SyncTombstone> = emptyList(),
+    /** Per-location stock as the hub saw it, display state for main (§6.5). */
+    val locationStock: List<LocationStock> = emptyList(),
+    /** The pending-request queue: subs' proposals waiting for main (§6.7). */
+    val syncRequests: List<SyncRequest> = emptyList(),
+    /** The shop's locations as the hub knows them, mirrored from `hub.json` (§4.1). */
+    val syncLocations: List<SyncLocation> = emptyList(),
     val exportedAt: Long = System.currentTimeMillis(),
 )
 
@@ -154,6 +174,11 @@ fun DatabaseSnapshot.toJson(includeSettings: Boolean = true): String {
     writer.field("materials", materials.size)
     writer.field("materialEntries", materialEntries.size)
     writer.field("materialEntryLines", materialEntryLines.size)
+    writer.field("productMaterials", productMaterials.size)
+    writer.field("syncTombstones", syncTombstones.size)
+    writer.field("locationStock", locationStock.size)
+    writer.field("syncRequests", syncRequests.size)
+    writer.field("syncLocations", syncLocations.size)
     writer.endObject()
 
     writer.name("categories").beginArray()
@@ -161,6 +186,11 @@ fun DatabaseSnapshot.toJson(includeSettings: Boolean = true): String {
         writer.beginObject()
         writer.field("id", category.id)
         writer.field("name", category.name)
+        // The sync envelope (docs/SYNC.md §5): every synced record carries its global uuid and the
+        // time it last admitted to. `dirty` is deliberately *not* exported — it is this device's
+        // push state, not the shop's data, and a restore sets it explicitly instead.
+        writer.field("uuid", category.uuid)
+        writer.field("at", category.at)
         writer.endObject()
     }
     writer.endArray()
@@ -169,6 +199,8 @@ fun DatabaseSnapshot.toJson(includeSettings: Boolean = true): String {
     products.sortedBy { it.id }.forEach { product ->
         writer.beginObject()
         writer.field("id", product.id)
+        writer.field("uuid", product.uuid)
+        writer.field("at", product.at)
         writer.field("barcode", product.barcode)
         writer.field("name", product.name)
         writer.field("priceCents", product.priceCents)
@@ -193,6 +225,10 @@ fun DatabaseSnapshot.toJson(includeSettings: Boolean = true): String {
     orders.sortedBy { it.soldAt }.forEach { order ->
         writer.beginObject()
         writer.field("orderId", order.orderId)
+        // uuid travels alongside orderId because a different device can mint the same ORD-… string
+        // from its own clock and counter; merge identity is the uuid (docs/SYNC.md §2).
+        writer.field("uuid", order.uuid)
+        writer.field("at", order.at)
         writer.field("soldAt", order.soldAt)
         writer.field("soldAtIso", isoUtc(order.soldAt))
         writer.field("paymentMethod", order.paymentMethod.name)
@@ -240,6 +276,8 @@ fun DatabaseSnapshot.toJson(includeSettings: Boolean = true): String {
         promos.sortedBy { it.id }.forEach { promo ->
             writer.beginObject()
             writer.field("id", promo.id)
+            writer.field("uuid", promo.uuid)
+            writer.field("at", promo.at)
             writer.field("name", promo.name)
             writer.field("kind", promo.kind.name)
             writer.field("categoryId", promo.categoryId)
@@ -261,6 +299,8 @@ fun DatabaseSnapshot.toJson(includeSettings: Boolean = true): String {
         writer.beginObject()
         writer.field("id", tag.id)
         writer.field("name", tag.name)
+        writer.field("uuid", tag.uuid)
+        writer.field("at", tag.at)
         writer.endObject()
     }
     writer.endArray()
@@ -285,6 +325,8 @@ fun DatabaseSnapshot.toJson(includeSettings: Boolean = true): String {
         writer.field("phone", provider.phone)
         writer.field("address", provider.address)
         writer.field("notes", provider.notes)
+        writer.field("uuid", provider.uuid)
+        writer.field("at", provider.at)
         writer.endObject()
     }
     writer.endArray()
@@ -299,6 +341,8 @@ fun DatabaseSnapshot.toJson(includeSettings: Boolean = true): String {
         writer.field("stock", material.stock)
         writer.field("lowStockThreshold", material.lowStockThreshold)
         writer.field("notes", material.notes)
+        writer.field("uuid", material.uuid)
+        writer.field("at", material.at)
         writer.endObject()
     }
     writer.endArray()
@@ -308,6 +352,10 @@ fun DatabaseSnapshot.toJson(includeSettings: Boolean = true): String {
     materialEntries.sortedBy { it.entryId }.forEach { entry ->
         writer.beginObject()
         writer.field("entryId", entry.entryId)
+        // uuid travels alongside entryId because a different device can mint the same timestamp id;
+        // merge identity is the uuid (docs/SYNC.md §2).
+        writer.field("uuid", entry.uuid)
+        writer.field("at", entry.at)
         writer.field("providerId", entry.providerId)
         writer.field("providerName", entry.providerName)
         writer.field("purchasedAt", entry.purchasedAt)
@@ -331,6 +379,88 @@ fun DatabaseSnapshot.toJson(includeSettings: Boolean = true): String {
     writer.name("materialEntryLines").beginArray()
     materialEntryLines.sortedBy { it.id }.forEach { line ->
         writeMaterialEntryLine(writer, line)
+    }
+    writer.endArray()
+
+    writer.name("productMaterials").beginArray()
+    // Sorted so two exports of the same database produce identical bytes: the table has a
+    // surrogate id, but the identity that matters is the (product, material) pair.
+    productMaterials
+        .sortedWith(compareBy({ it.productId }, { it.materialName }, { it.id }))
+        .forEach { line ->
+            writer.beginObject()
+            writer.field("id", line.id)
+            writer.field("productId", line.productId)
+            writer.field("materialId", line.materialId)
+            // Snapshotted like a purchase line: renaming or deleting the material must not
+            // rewrite what this recipe said it was made from.
+            writer.field("materialName", line.materialName)
+            writer.field("unit", line.unit.name)
+            writer.field("customUnit", line.customUnit)
+            writer.field("quantityMilli", line.quantityMilli)
+            writer.endObject()
+        }
+    writer.endArray()
+
+    // ---- Sync state -------------------------------------------------------
+    // These four tables travel so a backup is a complete statement of the shop, including work
+    // not yet pushed (docs/SYNC.md §7.1). `dirty` is device bookkeeping and is left out; a
+    // restore marks rows dirty on its own. The web app reads and writes the same keys.
+    writer.name("syncTombstones").beginArray()
+    syncTombstones.sortedWith(compareBy({ it.kind }, { it.uuid })).forEach { tombstone ->
+        writer.beginObject()
+        writer.field("kind", tombstone.kind)
+        writer.field("uuid", tombstone.uuid)
+        writer.field("at", tombstone.at)
+        writer.field("seq", tombstone.seq)
+        writer.field("reason", tombstone.reason)
+        writer.endObject()
+    }
+    writer.endArray()
+
+    writer.name("locationStock").beginArray()
+    locationStock.sortedWith(compareBy({ it.productUuid }, { it.locationId })).forEach { row ->
+        writer.beginObject()
+        writer.field("productUuid", row.productUuid)
+        writer.field("locationId", row.locationId)
+        writer.field("quantity", row.quantity)
+        writer.field("at", row.at)
+        writer.field("seq", row.seq)
+        writer.field("reason", row.reason)
+        writer.endObject()
+    }
+    writer.endArray()
+
+    writer.name("syncRequests").beginArray()
+    syncRequests.sortedWith(compareBy({ it.at }, { it.uuid })).forEach { request ->
+        writer.beginObject()
+        writer.field("uuid", request.uuid)
+        writer.field("kind", request.kind)
+        writer.field("targetUuid", request.targetUuid)
+        // A JSON object, carried as text: the proposal's shape belongs to the catalog kind and
+        // must survive a build that does not understand a newer field (§11).
+        writer.field("fieldsJson", request.fieldsJson)
+        writer.field("at", request.at)
+        writer.field("seq", request.seq)
+        writer.field("deviceId", request.deviceId)
+        writer.field("locationId", request.locationId)
+        writer.field("note", request.note)
+        writer.field("resolved", request.resolved)
+        writer.endObject()
+    }
+    writer.endArray()
+
+    writer.name("syncLocations").beginArray()
+    syncLocations.sortedBy { it.locationId }.forEach { location ->
+        writer.beginObject()
+        writer.field("locationId", location.locationId)
+        writer.field("name", location.name)
+        writer.field("role", location.role)
+        writer.field("deviceId", location.deviceId)
+        writer.field("lastSeenAt", location.lastSeenAt)
+        writer.field("note", location.note)
+        writer.field("payloadJson", location.payloadJson)
+        writer.endObject()
     }
     writer.endArray()
 
@@ -452,6 +582,10 @@ fun DatabaseSnapshot.toJson(includeSettings: Boolean = true): String {
 private fun writeSale(writer: JsonWriter, sale: Sale) {
     writer.beginObject()
     writer.field("id", sale.id)
+    // Needed even though `sales.id` is the primary key: the id is local and renumbered by a
+    // restore, while the hub dedupes this append-only ledger by uuid (docs/SYNC.md §6.6).
+    writer.field("uuid", sale.uuid)
+    writer.field("at", sale.at)
     writer.field("productId", sale.productId)
     // Denormalised on purpose: the product may be deleted later, and a receipt must still show
     // the name and price that were actually charged.
@@ -470,6 +604,8 @@ private fun writeSale(writer: JsonWriter, sale: Sale) {
 private fun writeMaterialEntryLine(writer: JsonWriter, line: MaterialEntryLine) {
     writer.beginObject()
     writer.field("id", line.id)
+    writer.field("uuid", line.uuid)
+    writer.field("at", line.at)
     writer.field("entryId", line.entryId)
     writer.field("materialId", line.materialId)
     // Snapshotted at purchase time, so deleting or renaming the material cannot rewrite history.

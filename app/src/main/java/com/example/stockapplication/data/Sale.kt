@@ -28,6 +28,16 @@ data class Sale(
     val soldAt: Long,
     /** Groups the line items belonging to one checkout. Empty for legacy single-item rows. */
     val orderId: String = "",
+    /**
+     * Global identity for sync — needed here even though [id] is the primary key, because the id is
+     * device-local and renumbered by a restore, while sales are append-only and deduped by uuid
+     * across devices (docs/SYNC.md §6.6).
+     */
+    val uuid: String = "",
+    /** Epoch millis of the last change this record admits to (§5). */
+    val at: Long = 0L,
+    /** 1 while an edit here has not been committed to the hub (§6.11). Local-only flag. */
+    val dirty: Int = 0,
 ) {
     val totalCents: Long get() = unitPriceCents * quantity
 }

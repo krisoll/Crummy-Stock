@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Privacy Policy — CrummyStock</title>
-<meta name="description" content="Privacy Policy for the CrummyStock Android app. The app is local-first: no accounts, no cloud sync, no ads, no analytics, and no sale of personal data.">
+<meta name="description" content="Privacy Policy for the CrummyStock Android app. The app is local-first: no accounts, no CrummyStock cloud, no ads, no analytics, and no sale of personal data.">
 <meta name="robots" content="index, follow">
 <!--
   CrummyStock Privacy Policy
@@ -154,11 +154,11 @@
   <div class="wrap">
     <p class="kicker">CrummyStock for Android</p>
     <h1>Privacy Policy</h1>
-    <p class="subtitle">CrummyStock is a local-first shop inventory and sales app. It has no accounts, no cloud sync, no advertising, no analytics, and no crash reporting. Your shop data stays on your device unless you choose to export or transfer it.</p>
+    <p class="subtitle">CrummyStock is a local-first shop inventory and sales app. It has no accounts, no CrummyStock cloud, no advertising, no analytics, and no crash reporting. Your shop data stays on your device unless you choose to export, transfer, or sync it.</p>
     <div class="meta">
-      <span><strong>Effective date:</strong> November 7, 2026</span>
-      <span><strong>Last updated:</strong> November 7, 2026</span>
-      <span><strong>Version:</strong> 1.0</span>
+      <span><strong>Effective date:</strong> December 13, 2026</span>
+      <span><strong>Last updated:</strong> December 13, 2026</span>
+      <span><strong>Version:</strong> 1.2</span>
       <span><strong>App:</strong> CrummyStock (Android)</span>
       <span><strong>Package:</strong> com.krisoll.crummystock</span>
     </div>
@@ -177,11 +177,11 @@
       <h2>The short version</h2>
       <ul>
         <li><strong>We do not collect your shop data.</strong> Products, sales, suppliers, photos, and settings are stored on your Android device.</li>
-        <li><strong>No account is required.</strong> There is no sign-up, login, cloud sync, or remote server.</li>
+        <li><strong>No account is required.</strong> CrummyStock has no cloud of its own; optional sync writes to a private repository or folder you choose.</li>
         <li><strong>No ads, analytics, tracking, profiling, or crash reporting.</strong> The app does not use advertising IDs.</li>
         <li><strong>We do not sell or share personal data.</strong> We do not have access to the data on your device.</li>
-        <li><strong>You decide when data leaves the app.</strong> Backups, CSV/Excel exports, and same-Wi-Fi transfers only happen when you start them.</li>
-        <li><strong>You can delete everything</strong> by clearing the app's storage or uninstalling it, and by deleting any backup files you created.</li>
+        <li><strong>You decide when data leaves the app.</strong> Backups, CSV/Excel exports, and same-Wi-Fi transfers only happen when you start them. Sync uploads only when you press Sync now. The update check contacts GitHub automatically at most once a day (you can turn it off) and may contact it once after an update for that version's notes; neither request sends shop data.</li>
+        <li><strong>You can delete everything</strong> by clearing the app's storage or uninstalling it, by deleting any backup files you created, and by deleting any sync hub data you created.</li>
       </ul>
     </div>
 
@@ -220,6 +220,7 @@
       <ul>
         <li>Google Play, Android, or your device manufacturer's own services and settings;</li>
         <li>third-party apps or websites you open from the app;</li>
+        <li>the GitHub repository, cloud drive, or shared folder you choose as a sync hub;</li>
         <li>files you create with other tools after exporting them from CrummyStock.</li>
       </ul>
       <p>This policy is written for a general audience, including shop owners and staff. The app is a business tool and is not directed at children.</p>
@@ -236,8 +237,8 @@
         <tbody>
           <tr>
             <td><strong>Inventory</strong></td>
-            <td>Product names, barcodes, prices, stock quantities, categories, tags, product photos.</td>
-            <td>To show and manage your stock, scan barcodes, and calculate sale totals.</td>
+            <td>Product names, barcodes, prices, stock quantities, categories, tags, product photos, recipe lines linking products to materials.</td>
+            <td>To show and manage your stock, scan barcodes, calculate sale totals, and estimate product cost.</td>
           </tr>
           <tr>
             <td><strong>Sales</strong></td>
@@ -256,12 +257,17 @@
           </tr>
           <tr>
             <td><strong>Settings</strong></td>
-            <td>Language, currency, theme and colours, font and text size, startup screen, scanner sounds, tax rates, card fees, backup preferences.</td>
+            <td>Language, currency, theme and colours, font and text size, startup screen, scanner sounds, tax rates, card fees, backup preferences, sync preferences.</td>
             <td>To remember how you configured the app.</td>
           </tr>
           <tr>
+            <td><strong>Multi-device sync</strong></td>
+            <td>Device and location names and identifiers, hub repository or folder, branch, last sync position, per-location stock, and pending catalogue requests. The GitHub access token is stored separately and excluded from backups.</td>
+            <td>To merge stock, sales, and catalogue changes between your own devices.</td>
+          </tr>
+          <tr>
             <td><strong>Backups and exports</strong></td>
-            <td>ZIP backup files containing the data above and images; CSV or Excel sales reports.</td>
+            <td>ZIP backup files containing the data above and images; CSV or Excel sales reports. The sync access token is never included.</td>
             <td>To let you save, move, or restore your own data.</td>
           </tr>
         </tbody>
@@ -282,7 +288,12 @@
       <p>Used for optional haptic feedback when scanning. It is a normal Android permission and does not access personal data.</p>
 
       <h3>Internet, network state, and local network</h3>
-      <p>Used only for the optional backup transfer feature, which lets you send or receive a backup between CrummyStock on your phone and another device on the <strong>same local Wi-Fi network</strong>. The app does not connect to a remote CrummyStock server, does not upload your data to us, and does not run a background server. On newer Android versions, the app also requests the local-network permission when you open the transfer screen. You can deny it and continue using the rest of the app.</p>
+      <p>Used for the optional backup transfer feature, which lets you send or receive a backup between CrummyStock on your phone and another device on the <strong>same local Wi-Fi network</strong>. The app does not connect to a remote CrummyStock server, does not upload your data to us, and does not run a background server. On newer Android versions, the app also requests the local-network permission when you open the transfer screen. You can deny it and continue using the rest of the app.</p>
+      <p>Internet access is used when you enable multi-device sync. The app reads and writes the private GitHub repository or shared folder you choose. With GitHub, the access token is sent only to GitHub over HTTPS, and no shop data is uploaded until you press Sync now. You can leave sync disabled and use the rest of the app.</p>
+      <p>Internet access is also used for the update check. At most once a day (you can turn this off in Config → App updates), the app asks GitHub's public API for the latest published release. It may also make one request after an update to read that version's release notes for the "What's new" popup when the notes were not already saved by the in-app updater. Neither request contains shop data, account information, or device identifiers; GitHub receives the request and may log the device's IP address under its own privacy policy. A new APK is downloaded only when you tap Update, and the download is checked against the SHA-256 digest GitHub reports and against the installed app's signing certificate before Android is asked to install it.</p>
+
+      <h3>Installing updates</h3>
+      <p>To install an update downloaded from GitHub, Android requires CrummyStock to be allowed to install unknown apps. The app opens the relevant Android settings screen the first time. You can revoke that permission at any time in Android Settings → Apps → CrummyStock → Install unknown apps. The permission is only used for the APK you explicitly chose to download; the app does not install anything else.</p>
 
       <p>The app does not request broad access to your files, contacts, location, microphone, SMS, or call logs. When you export or import a file, Android's system file picker lets you choose the location and grants access only to the file you selected.</p>
     </section>
@@ -299,6 +310,7 @@
         <li>analytics, behavioural profiles, or crash reports.</li>
       </ul>
       <p>The app contains no advertising SDK, no analytics SDK, no crash-reporting SDK, and no social-media SDK. We do not sell personal data, and we do not share it for cross-context behavioural advertising.</p>
+      <p>If you enable multi-device sync, your shop data is written to the GitHub repository or shared folder you chose. We do not operate that hub, cannot access it, and do not receive a copy.</p>
       <p class="note">If you email us, we receive your email address and whatever you include in the message. We use that only to answer you and to handle your request, and we keep it only as long as needed for that purpose or as required by law.</p>
     </section>
 
@@ -314,6 +326,12 @@
 
       <h3>Same-Wi-Fi backup transfer</h3>
       <p>The transfer feature sends a backup directly between two devices on the same local network. The data is not routed through our servers. The receiving device and the network are chosen by you, so you should use a trusted network and confirm that the receiving device is the correct one. The transfer server is active only while the transfer screen is open.</p>
+
+      <h3>Multi-device sync</h3>
+      <p>If you enable sync, pressing Sync now writes your shop data — inventory, sales, stock by location, catalogue changes, and optionally product photos — to the GitHub repository or shared folder you configured. That destination is chosen and controlled by you; we do not operate it, cannot access it, and do not receive a copy. The data remains there until you delete it. A branch sends its stock and sales plus catalogue edit requests; the main inventory merges them. If you use GitHub, it processes the repository data under its own privacy policy.</p>
+
+      <h3>Update check</h3>
+      <p>CrummyStock contacts GitHub to see whether a newer release exists, and may contact it once after an update to read that version's release notes for the "What's new" popup. Those requests carry no shop data, account information, or device identifiers; they only ask GitHub for the repository's public release information. A release APK is downloaded only when you choose to update. GitHub processes the requests under its own privacy policy. You can turn the automatic check off in Config → App updates; a manual check is always your choice.</p>
 
       <h3>Android system backup</h3>
       <p>Android may include app data in the device's system backup if you have enabled backup in your device settings. That backup is controlled by Google and your device manufacturer under their own terms and privacy policies, not by us. You can turn it off in Android settings.</p>
@@ -335,6 +353,7 @@
         <li>complying with the data-protection and confidentiality obligations that apply to your business.</li>
       </ul>
       <p>If you need encrypted backups, encrypt the ZIP file with a reputable tool before storing or sharing it, and keep the password separately.</p>
+      <p>Synchronized data is not encrypted by CrummyStock either. A private GitHub repository or a shared folder is only as private as its access controls; treat its contents as sensitive.</p>
     </section>
 
     <section class="card">
@@ -347,6 +366,9 @@
       <h3>Google Play and Android</h3>
       <p>If you install CrummyStock from Google Play, Google may collect information about the installation, updates, device, and app usage as part of its store services. If you use Android's system backup, Google or your device manufacturer may process app data under its own policy. We do not control those services. See the <a href="https://policies.google.com/privacy" rel="noopener noreferrer">Google Privacy Policy</a>.</p>
 
+      <h3>GitHub</h3>
+      <p>CrummyStock's releases and update checks use GitHub. If you choose GitHub as a sync hub, the app also reads and writes the private repository you configure, using a fine-grained token. That shop data is stored in your repository under your GitHub account, not on a CrummyStock server; we do not have access to it. The token is kept separately on the device and excluded from backups. GitHub receives technical requests from the app and processes repository data under the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-privacy-statement" rel="noopener noreferrer">GitHub Privacy Statement</a>.</p>
+
       <h3>Local libraries</h3>
       <p>The app also uses open-source libraries for the database, image loading, animation, and user interface. These libraries run locally and do not send your data to us.</p>
 
@@ -355,7 +377,7 @@
 
     <section class="card">
       <h2 id="en-9">9. Legal bases and your rights in Chile</h2>
-      <p>Because CrummyStock does not operate a server and does not collect your shop data, most processing happens on your own device under your control. Where we do process personal data (for example, when you email us for support), we do so to respond to your request, with your consent, or for our legitimate interest in providing support and operating the app.</p>
+      <p>Because CrummyStock does not operate a server and does not collect your shop data, most processing happens on your own device under your control. If you enable sync, the hub is storage you choose and control; we do not operate it or receive a copy. Where we do process personal data (for example, when you email us for support), we do so to respond to your request, with your consent, or for our legitimate interest in providing support and operating the app.</p>
       <p>We aim to comply with applicable Chilean data-protection law, including <strong>Law No. 19.628</strong> on the protection of private life and, when it enters into force, <strong>Law No. 21.719</strong> on the protection of personal data.</p>
 
       <h3>Your rights</h3>
@@ -375,7 +397,7 @@
 
     <section class="card">
       <h2 id="en-10">10. Retention</h2>
-      <p>Shop data remains on your device until you delete it, clear the app's storage, or uninstall the app. Backup files and CSV/Excel exports remain wherever you saved them until you delete them. Android system backups follow your device's backup settings and Google's retention rules.</p>
+      <p>Shop data remains on your device until you delete it, clear the app's storage, or uninstall the app. Data written to a sync hub remains in that GitHub repository or shared folder until you delete it there; uninstalling the app or clearing its data does not remove the hub copy. Backup files and CSV/Excel exports remain wherever you saved them until you delete them. Android system backups follow your device's backup settings and Google's retention rules.</p>
       <p>If you email us, we keep the message and your email address only as long as needed to respond and to keep a record of the request, unless a longer period is required or permitted by law.</p>
     </section>
 
@@ -383,6 +405,7 @@
       <h2 id="en-11">11. Security</h2>
       <p>CrummyStock relies on Android's app sandbox to keep its private data separate from other apps. The security of that data also depends on your device: use a screen lock, keep Android updated, and avoid installing apps from untrusted sources.</p>
       <p>Backups are not encrypted by the app. Treat every backup and export as sensitive. Use a secure location, restrict access, and delete copies you no longer need. For local Wi-Fi transfers, use a trusted network and close the transfer screen when you are done.</p>
+      <p>For multi-device sync, use a private repository and a fine-grained GitHub token limited to Contents read and write. The token is kept in a separate private preference file and excluded from Android backup and from CrummyStock backups. A shared folder is protected by the permissions of the storage you choose. Sync with GitHub uses HTTPS; a shared folder is only as private as the folder's own permissions.</p>
       <p>No method of storage or transmission is completely secure. We cannot guarantee absolute security, especially for files you copy, share, or store outside the app.</p>
     </section>
 
@@ -393,7 +416,7 @@
 
     <section class="card">
       <h2 id="en-13">13. International transfers</h2>
-      <p>We do not transfer your shop data internationally because we do not receive it. If you email us, your message may be processed by email providers in other countries under their own safeguards. Google's services (Play, ML Kit, and Android backup) may process data in other countries under Google's policies.</p>
+      <p>We do not transfer your shop data internationally because we do not receive it. If you email us, your message may be processed by email providers in other countries under their own safeguards. Google's services (Play, ML Kit, and Android backup) may process data in other countries under Google's policies. If you sync through GitHub, GitHub may store your repository in other countries under its own policies; a shared folder is stored wherever you chose it.</p>
     </section>
 
     <section class="card">
@@ -402,6 +425,8 @@
         <li><strong>Delete all app data:</strong> Android Settings → Apps → CrummyStock → Storage → Clear data. This removes the app's local database, photos, and settings.</li>
         <li><strong>Uninstall the app:</strong> removes the app and its private data from the device, subject to any Android system backup.</li>
         <li><strong>Delete backups and exports:</strong> delete the files from the folder, cloud drive, or device where you saved them.</li>
+        <li><strong>Delete sync hub data:</strong> delete the repository, branch, files, or shared folder you used as the hub. Uninstalling the app does not delete those copies.</li>
+        <li><strong>Stop sync:</strong> turn sync off in Config → Sync between devices.</li>
         <li><strong>Revoke permissions:</strong> Android Settings → Apps → CrummyStock → Permissions.</li>
         <li><strong>Turn off Android backup:</strong> use your device's system backup settings.</li>
         <li><strong>Stop a transfer:</strong> close the transfer screen; the local server stops.</li>
@@ -435,11 +460,11 @@
       <h2>Resumen breve</h2>
       <ul>
         <li><strong>No recopilamos los datos de tu negocio.</strong> Productos, ventas, proveedores, fotos y ajustes se guardan en tu dispositivo Android.</li>
-        <li><strong>No se necesita cuenta.</strong> No hay registro, inicio de sesión, sincronización en la nube ni servidor remoto.</li>
+        <li><strong>No se necesita cuenta.</strong> CrummyStock no tiene una nube propia; la sincronización opcional escribe en un repositorio privado o una carpeta que tú eliges.</li>
         <li><strong>Sin publicidad, analítica, rastreo, perfilado ni informes de fallos.</strong> La app no usa identificadores publicitarios.</li>
         <li><strong>No vendemos ni compartimos datos personales.</strong> No tenemos acceso a los datos de tu dispositivo.</li>
-        <li><strong>Tú decides cuándo salen los datos de la app.</strong> Las copias de seguridad, exportaciones CSV/Excel y transferencias por Wi-Fi local solo ocurren cuando las inicias.</li>
-        <li><strong>Puedes borrar todo</strong> limpiando el almacenamiento de la app o desinstalándola, y borrando los archivos de copia de seguridad que hayas creado.</li>
+        <li><strong>Tú decides cuándo salen los datos de la app.</strong> Las copias de seguridad, exportaciones CSV/Excel y transferencias por Wi-Fi local solo ocurren cuando las inicias. La sincronización solo sube datos cuando tocas Sincronizar ahora. La búsqueda de actualizaciones se conecta a GitHub automáticamente como máximo una vez al día (puedes desactivarla) y puede conectarse una vez después de una actualización para leer sus notas; ninguna de las dos peticiones envía datos de la tienda.</li>
+        <li><strong>Puedes borrar todo</strong> limpiando el almacenamiento de la app o desinstalándola, y borrando los archivos de copia de seguridad y los datos del hub de sincronización que hayas creado.</li>
       </ul>
     </div>
 
@@ -478,6 +503,7 @@
       <ul>
         <li>Google Play, Android o los servicios y ajustes del fabricante de tu dispositivo;</li>
         <li>apps o sitios web de terceros que abras desde la app;</li>
+        <li>el repositorio de GitHub, la unidad en la nube o la carpeta compartida que elijas como hub de sincronización;</li>
         <li>archivos que crees con otras herramientas después de exportarlos desde CrummyStock.</li>
       </ul>
       <p>Esta política está redactada para un público general, incluidos dueños y personal de tiendas. La app es una herramienta de negocio y no está dirigida a menores de edad.</p>
@@ -494,8 +520,8 @@
         <tbody>
           <tr>
             <td><strong>Inventario</strong></td>
-            <td>Nombres de productos, códigos de barras, precios, cantidades en stock, categorías, etiquetas, fotos de productos.</td>
-            <td>Para mostrar y administrar tu stock, escanear códigos y calcular totales de venta.</td>
+            <td>Nombres de productos, códigos de barras, precios, cantidades en stock, categorías, etiquetas, fotos de productos y líneas de receta que vinculan productos con materiales.</td>
+            <td>Para mostrar y administrar tu stock, escanear códigos, calcular totales de venta y estimar el costo de un producto.</td>
           </tr>
           <tr>
             <td><strong>Ventas</strong></td>
@@ -514,12 +540,17 @@
           </tr>
           <tr>
             <td><strong>Ajustes</strong></td>
-            <td>Idioma, moneda, tema y colores, fuente y tamaño de texto, pantalla de inicio, sonidos del escáner, tasas de impuestos, comisiones de tarjeta, preferencias de copia de seguridad.</td>
+            <td>Idioma, moneda, tema y colores, fuente y tamaño de texto, pantalla de inicio, sonidos del escáner, tasas de impuestos, comisiones de tarjeta, preferencias de copia de seguridad, preferencias de sincronización.</td>
             <td>Para recordar cómo configuraste la app.</td>
           </tr>
           <tr>
+            <td><strong>Sincronización entre dispositivos</strong></td>
+            <td>Nombres e identificadores del dispositivo y la ubicación, repositorio o carpeta del hub, rama, última posición de sincronización, stock por ubicación y solicitudes de catálogo pendientes. El token de acceso de GitHub se guarda por separado y se excluye de las copias.</td>
+            <td>Para fusionar stock, ventas y cambios de catálogo entre tus propios dispositivos.</td>
+          </tr>
+          <tr>
             <td><strong>Copias y exportaciones</strong></td>
-            <td>Archivos ZIP de copia de seguridad con los datos anteriores e imágenes; informes de ventas en CSV o Excel.</td>
+            <td>Archivos ZIP de copia de seguridad con los datos anteriores e imágenes; informes de ventas en CSV o Excel. El token de sincronización nunca se incluye.</td>
             <td>Para que puedas guardar, mover o restaurar tus propios datos.</td>
           </tr>
         </tbody>
@@ -540,7 +571,12 @@
       <p>Se usa para una respuesta háptica opcional al escanear. Es un permiso normal de Android y no accede a datos personales.</p>
 
       <h3>Internet, estado de red y red local</h3>
-      <p>Se usan solo para la función opcional de transferencia de copias de seguridad, que permite enviar o recibir una copia entre CrummyStock en tu teléfono y otro dispositivo en la <strong>misma red Wi-Fi local</strong>. La app no se conecta a un servidor remoto de CrummyStock, no sube tus datos a nosotros y no ejecuta un servidor en segundo plano. En versiones nuevas de Android, la app también solicita el permiso de red local al abrir la pantalla de transferencia. Puedes negarlo y seguir usando el resto de la app.</p>
+      <p>Se usan para la función opcional de transferencia de copias de seguridad, que permite enviar o recibir una copia entre CrummyStock en tu teléfono y otro dispositivo en la <strong>misma red Wi-Fi local</strong>. La app no se conecta a un servidor remoto de CrummyStock, no sube tus datos a nosotros y no ejecuta un servidor en segundo plano. En versiones nuevas de Android, la app también solicita el permiso de red local al abrir la pantalla de transferencia. Puedes negarlo y seguir usando el resto de la app.</p>
+      <p>El acceso a Internet se usa cuando activas la sincronización entre dispositivos. La app lee y escribe el repositorio privado de GitHub o la carpeta compartida que elijas. Con GitHub, el token de acceso se envía solo a GitHub por HTTPS, y no se sube ningún dato de la tienda hasta que tocas Sincronizar ahora. Puedes dejar la sincronización desactivada y usar el resto de la app.</p>
+      <p>El acceso a Internet también se usa para buscar actualizaciones. Como máximo una vez al día (puedes desactivarlo en Ajustes), la app consulta la API pública de GitHub para conocer la última versión publicada. También puede hacer una petición después de una actualización para leer las notas de esa versión y mostrar el aviso de novedades cuando el actualizador de la app no las guardó antes. Ninguna de las dos peticiones contiene datos de la tienda, información de cuenta ni identificadores del dispositivo; GitHub recibe la petición y podría registrar la dirección IP del dispositivo conforme a su propia política de privacidad. Un APK nuevo se descarga solo cuando tocas Actualizar, y antes de pedirle a Android que lo instale se verifica con el resumen SHA-256 que informa GitHub y con el certificado de firma de la app instalada.</p>
+
+      <h3>Instalar actualizaciones</h3>
+      <p>Para instalar una actualización descargada desde GitHub, Android exige permitir que CrummyStock instale apps desconocidas. La app abre la pantalla de ajustes correspondiente la primera vez. Puedes revocar ese permiso cuando quieras en Ajustes de Android → Apps → CrummyStock → Instalar apps desconocidas. El permiso se usa solo para el APK que elegiste descargar; la app no instala nada más.</p>
 
       <p>La app no solicita acceso amplio a tus archivos, contactos, ubicación, micrófono, SMS ni registros de llamadas. Cuando exportas o importas un archivo, el selector de archivos de Android te permite elegir la ubicación y otorga acceso solo al archivo que seleccionaste.</p>
     </section>
@@ -557,6 +593,7 @@
         <li>analítica, perfiles de comportamiento o informes de fallos.</li>
       </ul>
       <p>La app no contiene SDK de publicidad, analítica, informes de fallos ni redes sociales. No vendemos datos personales ni los compartimos para publicidad conductual entre contextos.</p>
+      <p>Si activas la sincronización entre dispositivos, los datos de tu tienda se escriben en el repositorio de GitHub o la carpeta compartida que elegiste. No operamos ese hub, no podemos acceder a él y no recibimos una copia.</p>
       <p class="note">Si nos envías un correo, recibimos tu dirección de correo y lo que incluyas en el mensaje. Lo usamos solo para responderte y gestionar tu solicitud, y lo conservamos solo el tiempo necesario para ese fin o según lo exija la ley.</p>
     </section>
 
@@ -572,6 +609,12 @@
 
       <h3>Transferencia por Wi-Fi local</h3>
       <p>La función de transferencia envía una copia directamente entre dos dispositivos en la misma red local. Los datos no pasan por nuestros servidores. El dispositivo receptor y la red los eliges tú, así que debes usar una red de confianza y confirmar que el dispositivo receptor es el correcto. El servidor de transferencia está activo solo mientras la pantalla de transferencia está abierta.</p>
+
+      <h3>Sincronización entre dispositivos</h3>
+      <p>Si activas la sincronización, al tocar Sincronizar ahora se escriben los datos de tu tienda —inventario, ventas, stock por ubicación, cambios de catálogo y, si lo eliges, fotos de productos— en el repositorio de GitHub o la carpeta compartida que configuraste. Ese destino lo eliges y controlas tú; no lo operamos, no podemos acceder a él y no recibimos una copia. Los datos permanecen allí hasta que los borres. Una sucursal envía su stock y sus ventas, más solicitudes de edición del catálogo; el inventario principal las fusiona. Si usas GitHub, este procesa los datos del repositorio conforme a su propia política de privacidad.</p>
+
+      <h3>Búsqueda de actualizaciones</h3>
+      <p>CrummyStock se conecta a GitHub para ver si existe una versión más nueva, y puede conectarse una vez después de una actualización para leer las notas de esa versión y mostrar el aviso de novedades. Esas peticiones no llevan datos de la tienda, información de cuenta ni identificadores del dispositivo; solo le piden a GitHub información pública de las versiones del repositorio. El APK de una versión publicada se descarga solo cuando eliges actualizar. GitHub procesa las peticiones conforme a su propia política de privacidad. Puedes desactivar la búsqueda automática en Ajustes → Actualizaciones de la app; una búsqueda manual siempre es decisión tuya.</p>
 
       <h3>Copia de seguridad del sistema Android</h3>
       <p>Android puede incluir los datos de la app en la copia de seguridad del dispositivo si tienes activada esa función en los ajustes. Esa copia la controlan Google y el fabricante de tu dispositivo bajo sus propios términos y políticas de privacidad, no nosotros. Puedes desactivarla en los ajustes de Android.</p>
@@ -593,6 +636,7 @@
         <li>cumplir las obligaciones de protección de datos y confidencialidad que se apliquen a tu negocio.</li>
       </ul>
       <p>Si necesitas copias cifradas, cifra el archivo ZIP con una herramienta confiable antes de guardarlo o compartirlo, y mantén la contraseña por separado.</p>
+      <p>Los datos sincronizados tampoco están cifrados por CrummyStock. Un repositorio privado de GitHub o una carpeta compartida son tan privados como sus controles de acceso; trata su contenido como información sensible.</p>
     </section>
 
     <section class="card">
@@ -605,6 +649,9 @@
       <h3>Google Play y Android</h3>
       <p>Si instalas CrummyStock desde Google Play, Google podría recopilar información sobre la instalación, las actualizaciones, el dispositivo y el uso de la app como parte de sus servicios de tienda. Si usas la copia de seguridad del sistema Android, Google o el fabricante de tu dispositivo podrían procesar datos de la app bajo su propia política. No controlamos esos servicios. Consulta la <a href="https://policies.google.com/privacy" rel="noopener noreferrer">Política de Privacidad de Google</a>.</p>
 
+      <h3>GitHub</h3>
+      <p>Las versiones publicadas y las búsquedas de actualizaciones de CrummyStock usan GitHub. Si eliges GitHub como hub de sincronización, la app también lee y escribe el repositorio privado que configures, usando un token de acceso detallado. Esos datos de la tienda se guardan en tu repositorio bajo tu cuenta de GitHub, no en un servidor de CrummyStock; no tenemos acceso a ellos. El token se guarda por separado en el dispositivo y se excluye de las copias. GitHub recibe peticiones técnicas de la app y procesa los datos del repositorio conforme a la <a href="https://docs.github.com/en/site-policy/privacy-policies/github-privacy-statement" rel="noopener noreferrer">Declaración de Privacidad de GitHub</a>.</p>
+
       <h3>Bibliotecas locales</h3>
       <p>La app también usa bibliotecas de código abierto para la base de datos, la carga de imágenes, la animación y la interfaz. Estas bibliotecas se ejecutan localmente y no envían tus datos a nosotros.</p>
 
@@ -613,7 +660,7 @@
 
     <section class="card">
       <h2 id="es-9">9. Bases legales y tus derechos en Chile</h2>
-      <p>Como CrummyStock no opera un servidor y no recopila los datos de tu negocio, la mayor parte del tratamiento ocurre en tu propio dispositivo bajo tu control. Cuando tratamos datos personales (por ejemplo, si nos escribes para soporte), lo hacemos para responder tu solicitud, con tu consentimiento o por nuestro interés legítimo en entregar soporte y operar la app.</p>
+      <p>Como CrummyStock no opera un servidor y no recopila los datos de tu negocio, la mayor parte del tratamiento ocurre en tu propio dispositivo bajo tu control. Si activas la sincronización, el hub es un almacenamiento que tú eliges y controlas; no lo operamos ni recibimos una copia. Cuando tratamos datos personales (por ejemplo, si nos escribes para soporte), lo hacemos para responder tu solicitud, con tu consentimiento o por nuestro interés legítimo en entregar soporte y operar la app.</p>
       <p>Buscamos cumplir la legislación chilena aplicable de protección de datos, incluida la <strong>Ley N.º 19.628</strong> sobre protección de la vida privada y, cuando entre en vigencia, la <strong>Ley N.º 21.719</strong> sobre protección de datos personales.</p>
 
       <h3>Tus derechos</h3>
@@ -633,7 +680,7 @@
 
     <section class="card">
       <h2 id="es-10">10. Conservación</h2>
-      <p>Los datos del negocio permanecen en tu dispositivo hasta que los borres, limpies el almacenamiento de la app o desinstales la app. Las copias de seguridad y exportaciones CSV/Excel permanecen donde las guardaste hasta que las borres. Las copias del sistema Android siguen los ajustes de respaldo de tu dispositivo y las reglas de conservación de Google.</p>
+      <p>Los datos del negocio permanecen en tu dispositivo hasta que los borres, limpies el almacenamiento de la app o desinstales la app. Los datos escritos en un hub de sincronización permanecen en ese repositorio de GitHub o carpeta compartida hasta que los borres allí; desinstalar la app o limpiar sus datos no elimina la copia del hub. Las copias de seguridad y exportaciones CSV/Excel permanecen donde las guardaste hasta que las borres. Las copias del sistema Android siguen los ajustes de respaldo de tu dispositivo y las reglas de conservación de Google.</p>
       <p>Si nos envías un correo, conservamos el mensaje y tu dirección solo el tiempo necesario para responder y mantener registro de la solicitud, salvo que la ley exija o permita un plazo mayor.</p>
     </section>
 
@@ -641,6 +688,7 @@
       <h2 id="es-11">11. Seguridad</h2>
       <p>CrummyStock se apoya en el aislamiento de apps de Android para mantener sus datos privados separados de otras apps. La seguridad de esos datos también depende de tu dispositivo: usa bloqueo de pantalla, mantén Android actualizado y evita instalar apps de fuentes no confiables.</p>
       <p>Las copias de seguridad no están cifradas por la app. Trata cada copia y exportación como información sensible. Usa un lugar seguro, restringe el acceso y borra las copias que ya no necesites. Para transferencias por Wi-Fi local, usa una red de confianza y cierra la pantalla de transferencia cuando termines.</p>
+      <p>Para la sincronización entre dispositivos, usa un repositorio privado y un token de GitHub detallado limitado a lectura y escritura de Contenidos. El token se guarda en un archivo de preferencias privado separado y se excluye de la copia de seguridad de Android y de las copias de CrummyStock. Una carpeta compartida está protegida por los permisos del almacenamiento que elijas. La sincronización con GitHub usa HTTPS; una carpeta compartida es tan privada como sus propios permisos.</p>
       <p>Ningún método de almacenamiento o transmisión es completamente seguro. No podemos garantizar seguridad absoluta, especialmente para archivos que copies, compartas o guardes fuera de la app.</p>
     </section>
 
@@ -651,7 +699,7 @@
 
     <section class="card">
       <h2 id="es-13">13. Transferencias internacionales</h2>
-      <p>No transferimos los datos de tu negocio internacionalmente porque no los recibimos. Si nos envías un correo, tu mensaje podría ser procesado por proveedores de correo en otros países bajo sus propias garantías. Los servicios de Google (Play, ML Kit y copia de seguridad de Android) podrían procesar datos en otros países bajo las políticas de Google.</p>
+      <p>No transferimos los datos de tu negocio internacionalmente porque no los recibimos. Si nos envías un correo, tu mensaje podría ser procesado por proveedores de correo en otros países bajo sus propias garantías. Los servicios de Google (Play, ML Kit y copia de seguridad de Android) podrían procesar datos en otros países bajo las políticas de Google. Si sincronizas con GitHub, GitHub podría almacenar tu repositorio en otros países conforme a sus propias políticas; una carpeta compartida se guarda donde tú elijas.</p>
     </section>
 
     <section class="card">
@@ -660,6 +708,8 @@
         <li><strong>Borrar todos los datos de la app:</strong> Ajustes de Android → Apps → CrummyStock → Almacenamiento → Borrar datos. Esto elimina la base de datos local, las fotos y los ajustes.</li>
         <li><strong>Desinstalar la app:</strong> elimina la app y sus datos privados del dispositivo, salvo la copia de seguridad del sistema Android.</li>
         <li><strong>Borrar copias y exportaciones:</strong> elimina los archivos de la carpeta, unidad en la nube o dispositivo donde los guardaste.</li>
+        <li><strong>Borrar los datos del hub de sincronización:</strong> elimina el repositorio, la rama, los archivos o la carpeta compartida que usaste como hub. Desinstalar la app no borra esas copias.</li>
+        <li><strong>Detener la sincronización:</strong> desactívala en Ajustes → Sincronización entre dispositivos.</li>
         <li><strong>Revocar permisos:</strong> Ajustes de Android → Apps → CrummyStock → Permisos.</li>
         <li><strong>Desactivar la copia de seguridad de Android:</strong> usa los ajustes de respaldo del sistema.</li>
         <li><strong>Detener una transferencia:</strong> cierra la pantalla de transferencia; el servidor local se detiene.</li>
@@ -691,7 +741,7 @@
 
 <footer>
   <div class="wrap">
-    <p><strong>CrummyStock</strong> · Privacy Policy / Política de Privacidad · Effective November 7, 2026 · Version 1.0</p>
+    <p><strong>CrummyStock</strong> · Privacy Policy / Política de Privacidad · Effective December 13, 2026 · Version 1.2</p>
     <p class="note">This page is self-contained and uses no cookies, analytics, external fonts, or third-party scripts.</p>
   </div>
 </footer>

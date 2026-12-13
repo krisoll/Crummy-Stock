@@ -1,5 +1,8 @@
 package com.example.stockapplication.data
 
+import java.text.Normalizer
+import java.util.Locale
+
 /**
  * Sentinel category id used by the sales picker's "Uncategorised" filter chip. No real category
  * can have it because Room assigns auto-increment ids starting at 1.
@@ -23,21 +26,46 @@ fun filterProductsByCategory(products: List<Product>, selectedId: Long?): List<P
 /**
  * Matches a product against a free-text search query.
  *
- * Searches the name and the barcode, case-insensitively, so both "cola" and a scanned/typed code
- * find the product. A blank query matches everything.
+ * The query is split into words and **every** word must appear somewhere in the product's name,
+ * barcode or category — in any order, case-insensitively and accent-insensitively. So "cola diet"
+ * finds "Diet Cola", "cafe" finds "Café", and "drinks cola" works when the product is filed under
+ * "Drinks". A blank query matches everything.
+ *
+ * Matching words rather than the whole query is what a shopkeeper expects from a search box: you
+ * should not have to remember the exact name, punctuation or word order.
+ *
+ * @param categoryName the product's category, if known; empty when the product has none.
  */
-fun matchesSearchQuery(product: Product, query: String): Boolean {
-    val clean = query.trim()
-    if (clean.isEmpty()) return true
-    return product.name.contains(clean, ignoreCase = true) ||
-        product.barcode.contains(clean, ignoreCase = true)
+fun matchesSearchQuery(product: Product, query: String, categoryName: String? = null): Boolean {
+    val tokens = searchTokens(query)
+    if (tokens.isEmpty()) return true
+    val haystack = searchFold(
+        listOfNotNull(product.name, product.barcode, categoryName).joinToString(" ")
+    )
+    return tokens.all { haystack.contains(it) }
 }
+
+/** Lowercase text with diacritics removed, so "Café" and "cafe" are the same search key. */
+internal fun searchFold(value: String): String =
+    Normalizer.normalize(value, Normalizer.Form.NFD)
+        .replace(COMBINING_MARKS, "")
+        .lowercase(Locale.ROOT)
+
+private fun searchTokens(query: String): List<String> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return emptyList()
+    return trimmed.split(WHITESPACE).map(::searchFold)
+}
+
+private val COMBINING_MARKS = Regex("\\p{Mn}+")
+private val WHITESPACE = Regex("\\s+")
 
 /**
  * Applies the picker's category chip and search box together.
  *
- * The two are combined with AND: picking "Drinks" and typing "cola" shows only drinks whose name
- * or barcode contains "cola". Pure, so the picker's filtering is unit-tested without Compose.
+ * The two are combined with AND: picking "Drinks" and typing "cola" shows only drinks whose name,
+ * barcode or category contains "cola". Pure, so the picker's filtering is unit-tested without
+ * Compose.
  */
 fun filterProducts(
     products: List<Product>,
@@ -47,9 +75,11 @@ fun filterProducts(
     selectedTagIds: Set<Long> = emptySet(),
     /** productId -> its tag ids, only meaningful when [selectedTagIds] is not empty. */
     tagIdsByProduct: Map<Long, Set<Long>> = emptyMap(),
+    /** categoryId -> display name, so a search can also match the category word. */
+    categoryNames: Map<Long, String> = emptyMap(),
 ): List<Product> =
     filterProductsByCategory(products, selectedCategoryId)
-        .filter { matchesSearchQuery(it, query) }
+        .filter { matchesSearchQuery(it, query, it.categoryId?.let { id -> categoryNames[id] }) }
         .filter { matchesAnyTag(it, selectedTagIds, tagIdsByProduct) }
 
 /**

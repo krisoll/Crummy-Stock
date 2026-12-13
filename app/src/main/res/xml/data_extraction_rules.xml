@@ -1,19 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
+   API 31+ backup and device-transfer rules.
+
+   `sync_cfg` holds this installation's device/location ids; `sync_secrets` holds the GitHub token.
+   A restored or transferred install must mint new ids (docs/SYNC.md §2, §10), and the token is
+   never part of a backup at all. The shop's own database and photos are still backed up as before.
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="sharedpref" path="sync_cfg.xml" />
+        <exclude domain="sharedpref" path="sync_secrets.xml" />
+        <exclude domain="file" path="sync-base.json" />
+        <exclude domain="file" path="sync-base.json.tmp" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="sharedpref" path="sync_cfg.xml" />
+        <exclude domain="sharedpref" path="sync_secrets.xml" />
+        <exclude domain="file" path="sync-base.json" />
+        <exclude domain="file" path="sync-base.json.tmp" />
     </device-transfer>
-    -->
 </data-extraction-rules>

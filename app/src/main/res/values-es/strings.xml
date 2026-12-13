@@ -44,6 +44,22 @@
     <string name="product_price_label">Precio unitario</string>
     <string name="product_price_stored">Se guardará como %1$s</string>
     <string name="product_price_hint">Introduce un precio, por ejemplo 12,99</string>
+
+    <!-- Coste y receta. La receta es opcional, así que estos textos solo aparecen en un producto
+         que la tienda ha decidido costear. -->
+    <string name="product_cost_title">Coste</string>
+    <string name="product_cost_description">Añade los materiales con los que se hace este producto para ver cuánto te cuesta y cuánto ganas con él.</string>
+    <string name="product_cost_value">Cuesta %1$s hacerlo</string>
+    <string name="product_margin_value">Margen %1$s%% · %2$s por venta</string>
+    <string name="product_margin_unavailable">Pon un precio para ver el margen</string>
+    <string name="product_cost_incomplete">Coste desconocido: no hay ninguna compra registrada de %1$s</string>
+    <string name="product_cost_add_material">Añadir material</string>
+    <string name="product_cost_remove_material">Quitar material</string>
+    <string name="product_cost_material_missing">Este material se eliminó, así que no suma al coste</string>
+    <string name="product_cost_choose_material">Elige un material</string>
+    <string name="product_cost_no_materials">Todavía no tienes materiales. Créalos primero en la pestaña Insumos.</string>
+    <string name="product_cost_all_chosen">Todos los materiales ya están en esta receta</string>
+    <string name="product_cost_search_material">Buscar materiales</string>
     <string name="product_quantity_edit_label">Cantidad en existencias</string>
     <string name="product_quantity_new_label">Cantidad inicial</string>
     <string name="product_export_qr">  Exportar imagen de código QR</string>
@@ -748,6 +764,54 @@
     <string name="onboarding_decimals_description">Los céntimos siempre se guardan con exactitud, así que desactivar esto solo cambia lo que se muestra, no lo que tienes.</string>
 
     <!-- Pie de página -->
+    <!-- Actualizaciones desde las releases de GitHub -->
+    <string name="settings_updates_title">Actualizaciones de la app</string>
+    <string name="settings_updates_description">Recibe las versiones nuevas desde las versiones publicadas de Crummy Stock en GitHub.</string>
+    <string name="settings_updates_auto">Buscar actualizaciones automáticamente</string>
+    <string name="settings_updates_auto_note">Mientras esté activada, una petición pequeña al día. Después de una actualización, posiblemente otra para leer sus notas. No se envían datos de la tienda.</string>
+    <string name="settings_updates_check">Buscar ahora</string>
+
+    <string name="update_available_title">Actualización disponible</string>
+    <string name="update_checking_title">Buscando actualizaciones</string>
+    <string name="update_checking_body">Consultando la última versión publicada en GitHub…</string>
+    <string name="update_available_body">CrummyStock %1$s está disponible. Tienes la versión %2$s.</string>
+    <string name="update_release_notes">Notas de la versión</string>
+    <string name="update_downloading_title">Descargando actualización</string>
+    <string name="update_downloading">Descargando…</string>
+    <string name="update_downloading_percent">Descargando… %1$d%%</string>
+    <string name="update_ready_title">Listo para instalar</string>
+    <string name="update_ready_body">La actualización se descargó y se verificó. Toca Instalar para terminar.</string>
+    <string name="update_install_permission">Android necesita permiso para instalar esta actualización. Permite que CrummyStock instale apps desconocidas en la pantalla que se abrió y toca Instalar otra vez.</string>
+    <string name="update_up_to_date_title">Estás al día</string>
+    <string name="update_up_to_date_body">Ya tienes la última versión (%1$s).</string>
+    <string name="update_failed_title">La actualización falló</string>
+    <string name="update_now">Actualizar</string>
+    <string name="update_install">Instalar</string>
+    <string name="update_later">Más tarde</string>
+    <string name="update_cancel">Cancelar</string>
+    <string name="update_close">Cerrar</string>
+    <string name="update_retry">Reintentar</string>
+
+    <string name="update_error_network">No se pudo conectar con GitHub. Revisa tu conexión e inténtalo de nuevo.</string>
+    <string name="update_error_rate_limit">GitHub está limitando las búsquedas de actualizaciones ahora. Inténtalo más tarde.</string>
+    <string name="update_error_not_found">No se encontró una versión instalable en GitHub.</string>
+    <string name="update_error_http">GitHub devolvió el error %1$d.</string>
+    <string name="update_error_download">La descarga no terminó. Inténtalo de nuevo.</string>
+    <string name="update_error_checksum">El archivo descargado no pasó la verificación de integridad y se descartó.</string>
+    <string name="update_error_not_apk">La versión publicada no contiene un APK válido.</string>
+    <string name="update_error_wrong_package">El APK de la versión publicada pertenece a otra app.</string>
+    <string name="update_error_old_version">El APK de la versión publicada no es más nuevo que la app instalada.</string>
+    <string name="update_error_signing">La actualización está firmada con otra clave y no se puede instalar sobre esta app.</string>
+    <string name="update_error_unknown">No se pudieron buscar actualizaciones. Inténtalo más tarde.</string>
+
+    <!-- Registro de cambios tras actualizar -->
+    <string name="changelog_title">Novedades en CrummyStock %1$s</string>
+    <string name="changelog_notes_label">Novedades y correcciones</string>
+    <string name="changelog_loading">Cargando los cambios…</string>
+    <string name="changelog_fallback">CrummyStock se actualizó a la versión %1$s.</string>
+    <string name="changelog_view_release">Ver versión publicada</string>
+    <string name="changelog_close">Entendido</string>
+
     <string name="settings_version">CrummyStock v%1$s (compilación %2$d)</string>
 
     <!-- Insumos -->
@@ -952,4 +1016,51 @@
     <string name="settings_transfer_title">Transferir por Wi-Fi</string>
     <string name="settings_transfer_description">Envía o recibe una copia con tu ordenador en la misma red, sin cables.</string>
     <string name="settings_transfer_open">Abrir transferencia</string>
-</resources>
+    <!-- Sincronización (docs/SYNC.md) -->
+    <string name="sync_title">Sincronización</string>
+    <string name="sync_status">Estado</string>
+    <string name="sync_last_time">Última sincronización: %1$s</string>
+    <string name="sync_never">nunca</string>
+    <string name="sync_position">Posición del hub %1$d</string>
+    <string name="sync_now">Sincronizar ahora</string>
+    <string name="sync_pull">Solo recibir</string>
+    <string name="sync_full">Enviar todo</string>
+    <string name="sync_forget">Olvidar hub</string>
+    <string name="sync_enabled">Sincronizar esta tienda</string>
+    <string name="sync_enabled_hint">No se sube nada hasta que pulses un botón. No hay cuentas ni telemetría.</string>
+    <string name="sync_transport">Dónde vive el hub</string>
+    <string name="sync_transport_github">Repositorio de GitHub</string>
+    <string name="sync_transport_folder">Carpeta compartida</string>
+    <string name="sync_repo">Repositorio</string>
+    <string name="sync_branch">Rama</string>
+    <string name="sync_prefix">Carpeta dentro del hub</string>
+    <string name="sync_token">Token de acceso</string>
+    <string name="sync_token_hint">Un token fino con permiso de lectura y escritura de contenido en este repositorio. Solo sale del teléfono hacia GitHub y nunca se incluye en una copia de seguridad.</string>
+    <string name="sync_folder_none">Ninguna carpeta elegida</string>
+    <string name="sync_folder_choose">Elegir carpeta</string>
+    <string name="sync_this_shop">Esta tienda</string>
+    <string name="sync_role">Rol</string>
+    <string name="sync_role_main">Inventario principal</string>
+    <string name="sync_role_sub">Sucursal</string>
+    <string name="sync_role_hint">El inventario principal es dueño de productos, precios, categorías, promociones y fotos. Una sucursal es dueña de su stock y sus ventas; sus cambios de catálogo llegan al principal como solicitudes.</string>
+    <string name="sync_location_name">Nombre del local</string>
+    <string name="sync_device_name">Este dispositivo</string>
+    <string name="sync_identity">Local %1$s · dispositivo %2$s</string>
+    <string name="sync_photos">Sincronizar fotos de productos</string>
+    <string name="sync_photos_hint">Las fotos viajan por hash de contenido, así que la misma imagen se guarda una vez y no se sube dos veces.</string>
+    <string name="sync_check_on_open">Preguntar al abrir la app</string>
+    <string name="sync_save">Guardar ajustes</string>
+    <string name="sync_locations">Locales</string>
+    <string name="sync_requests">Esperando al principal</string>
+    <string name="sync_requests_hint">Una sucursal nunca reescribe el catálogo. Estas son sus propuestas; aplicarlas las escribe con el número de revisión del principal.</string>
+    <string name="sync_receive">Recibir</string>
+    <string name="sync_apply">Aplicar</string>
+    <string name="settings_sync_title">Sincronizar entre dispositivos</string>
+    <string name="settings_sync_description">Mantén el inventario principal y sus sucursales con el mismo stock mediante un repositorio privado o una carpeta compartida.</string>
+    <string name="settings_sync_open">Abrir sincronización</string>
+    <string name="sync_default_location">Tienda principal</string>
+    <string name="sync_default_device">Este teléfono</string>
+    <string name="sync_prompt_title">¿Sincronizar ahora?</string>
+    <string name="sync_prompt_body">Esta tienda está configurada para sincronizarse con su hub. No se sube nada hasta que digas que sí.</string>
+    <string name="sync_prompt_yes">Sincronizar</string>
+    <string name="sync_prompt_no">Ahora no</string></resources>

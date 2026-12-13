@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+   Android Auto Backup rules for devices before API 31.
+
+   The sync identity and the personal access token are deliberately excluded: a restored phone is
+   a *new* installation, and docs/SYNC.md §10 says ids are minted once per installation and never
+   carried by a backup. The token is not part of the shop's data either, so keeping it out of a
+   backup is both the safer and the more correct behaviour.
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="sharedpref" path="sync_cfg.xml" />
+    <exclude domain="sharedpref" path="sync_secrets.xml" />
+    <!-- The edit base is a disposable cache of the hub's last state, not shop data. -->
+    <exclude domain="file" path="sync-base.json" />
+    <exclude domain="file" path="sync-base.json.tmp" />
 </full-backup-content>
