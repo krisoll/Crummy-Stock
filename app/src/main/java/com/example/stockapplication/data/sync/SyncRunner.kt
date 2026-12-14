@@ -85,7 +85,8 @@ internal class SyncRunner(
                 )
             }
             try {
-                val sent = push(session, pulled, mode == SyncMode.FULL)
+                val firstBootstrap = pulled.hub == null
+                val sent = push(session, pulled, mode == SyncMode.FULL || firstBootstrap)
                 store.save(config)
                 return SyncReport(
                     revsRead = pulled.revs,
@@ -187,7 +188,9 @@ internal class SyncRunner(
             )
         )
 
-        db.withTransaction { bridge.applyState(merged.state, config) }
+        /* `hubOnly` names the identities the hub already knows, so a natural-key collision on
+           this device adopts the hub uuid instead of resurrecting the local-only one forever. */
+        db.withTransaction { bridge.applyState(merged.state, config, hubOnly) }
         /* The local rows are now the three-way blend; the base becomes the hub's own state, so the
            next edit is measured against what the hub really has. A successful push advances it
            again to include the pushed edits. */
@@ -335,6 +338,11 @@ internal class SyncRunner(
     /** Returns the number of changed rows sent and the rev id. */
     private suspend fun push(session: SyncSession, pulled: Pulled, full: Boolean): Pair<Int, String> {
         val now = System.currentTimeMillis()
+        if (pulled.hub == null && config.role != SyncRoleMain) {
+            /* The first device into an empty hub becomes the Main inventory and seeds the hub
+               with its full local state. Later devices follow the hub's main location. */
+            config = config.copy(role = SyncRoleMain)
+        }
         var hub = pulled.hub ?: newHub(now)
         adopt(hub)
 
@@ -371,7 +379,19 @@ internal class SyncRunner(
                 if (ops.isEmpty()) rev = null
             }
         }
-        if (rev == null) return 0 to ""
+        if (rev == null) {
+            if (pulled.hub == null) {
+                /* First sync of an empty shop still creates the hub, so the next device can
+                   join even if this one had no rows to send yet. */
+                session.commit(emptyList(), syncStableStringify(hub), "Create sync hub")
+                config = config.copy(
+                    lastSeq = hub["seq"].syncNum(),
+                    lastSyncAt = now,
+                    hubId = hub["hubId"].syncStr(),
+                )
+            }
+            return 0 to ""
+        }
 
         val next = hubAdvance(hub, rev, now)
         val files = ArrayList<SyncFile>()

@@ -155,19 +155,22 @@ Automatic updates depend on releases being signed with the same key and carrying
 **Config → Sync between devices** turns a phone into either the main inventory or a branch. The
 hub is a private GitHub repository (a fine-grained token with Contents read and write) or a shared
 folder you pick. Nothing is uploaded until you press **Sync now**; the optional launch prompt never
-syncs on its own. An empty GitHub repository is fine: the first Main sync creates the hub branch.
+syncs on its own. An empty GitHub repository is fine: the first sync creates the hub and that
+device becomes the main inventory.
 
 The main inventory owns products, prices, categories, promos and photos. A branch owns its stock
 and sales; its catalogue edits reach main as requests to apply. Product photos travel by content
 hash, so the same picture is stored once and never uploaded twice. The GitHub access token is kept
 in a separate private preference file, excluded from Android backup and from CrummyStock backups.
 
-The first device to sync must be the main inventory. A device joining an existing hub is treated
-as a branch even if its saved role still says Main; the hub's main location is authoritative. If a
-sync reports “The hub changed while pushing”, it is retrying because another device committed
-first: wait for that sync to finish and press **Sync now** again. A persistent failure usually
-means the hub branch is protected or requires pull requests/signed commits — use an unprotected
-private repository and branch for the hub.
+The first device to sync an empty hub automatically becomes the main inventory and pushes
+its full local state as the initial commit. A device joining an existing hub is treated as a
+branch even if its saved role still says Main; the hub's main location is authoritative. For a
+clean setup, sync your intended Main device first. If a sync reports “The hub changed while
+pushing”, it is retrying because another device committed first: wait for that sync to finish
+and press **Sync now** again. A persistent failure usually means the hub branch is protected or
+requires pull requests/signed commits — use an unprotected private repository and branch for the
+hub.
 
 ## Architecture
 

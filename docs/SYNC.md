@@ -8,11 +8,13 @@ manual: nothing is uploaded until you press **Sync now**.
 1. Choose a hub:
    - **GitHub repository** — create a private repository and a fine-grained token with
      **Contents: read and write** on it. Enter the owner/repository, branch, and token. An
-     empty repository is fine: the first Main sync creates the hub branch.
+     empty repository is fine: the first sync creates the hub and that device becomes Main.
    - **Shared folder** — pick a folder on storage both devices can reach (a synced cloud folder,
      network share, or SD card). The folder must be writable on every device that uses it.
-2. On the main phone, open **Config → Sync between devices**, enable sync, choose **Main
-   inventory**, give the location and device a name, and save.
+2. On the first phone, open **Config → Sync between devices**, enable sync, and give the
+   location and device a name. If the hub is empty this first sync becomes the main inventory
+   automatically and pushes the full local state; if the hub already exists, the hub's main
+   location decides the role.
 3. On each branch phone, enable sync with the same hub, choose **Branch**, and give it its own
    location name. The main phone sees the branch's stock and sales.
 4. Press **Sync now** on each device. The optional "ask to sync when the app opens" prompt asks
@@ -39,6 +41,26 @@ per-location view is shown to main.
 Records carry a uuid, a timestamp, and a revision sequence. The sequence is the merge authority,
 so a merge never depends on the phone's clock or on local integer ids.
 
+### Duplicate names and barcodes
+
+The wire identifies every record by uuid, but the local database additionally requires category,
+tag, provider and material names to be unique, and product barcodes to be unique. Two devices can
+create “Drinks” or the same barcode independently, so a valid hub can contain records that Room
+cannot store twice under different uuids.
+
+The app resolves that during the merge instead of letting SQLite abort the sync:
+
+- if a local row already has the hub record's uuid, the hub record is applied to it;
+- otherwise a local row with the same name or barcode adopts the hub uuid, so products, tags,
+  purchases and promos that point at it by local id keep their link;
+- extra hub records with the same key are mapped to the surviving row's local id, so references
+  by their uuid still resolve, rather than failing the whole merge;
+- duplicate purchase lines and recipe lines are folded into one row for the local unique pair.
+
+The web companion also refuses to create a second category or tag with an existing name. Renaming
+a record never changes its uuid, so two devices converge on the same identity even when the merge
+had to adopt one.
+
 ## Security and privacy
 
 - The GitHub token is stored in a separate private preference file, never in the app's JSON/ZIP
@@ -50,10 +72,12 @@ so a merge never depends on the phone's clock or on local integer ids.
 
 ## Troubleshooting
 
-- The first device to sync must be Main. A device joining an existing hub is treated as a
-  Branch, even if its saved role still says Main; the hub's main location is authoritative.
-- An empty GitHub repository is bootstrapped by the first Main sync. A sub cannot bootstrap
-  one; it must wait for Main to sync first.
+- The first device to sync an empty hub becomes Main automatically and pushes its full local
+  state. A device joining an existing hub is treated as a Branch, even if its saved role still
+  says Main; the hub's main location is authoritative. For a clean setup, sync the intended
+  Main device first.
+- An empty GitHub repository is bootstrapped by that first sync. A sub cannot bootstrap one;
+  it must wait for Main to sync first.
 - “The hub changed while pushing” means another device committed first and the app is
   retrying. Wait for the other sync to finish and press **Sync now** again. The app retries up
   to six times with a short backoff.
