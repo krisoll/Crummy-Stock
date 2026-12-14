@@ -31,6 +31,7 @@ internal object SharedPoolJoinResolver {
         }
         StockPool.markSeedDisabled(context)
         StockPool.adopt(context, join.hubPoolId)
+        StockPool.markJoined(context, join.hubPoolId)
     }
 }
 

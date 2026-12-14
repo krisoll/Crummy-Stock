@@ -330,6 +330,121 @@ class SyncRunnerIntegrationTest {
         assertEquals(-1, branch.quantity())
     }
 
+    @Test
+    fun `replace does not loop when the hub's ledger carries an older pool id`() = runBlocking {
+        val hub = InMemoryHub()
+        val productUuid = "33333333-3333-4333-8333-333333333333"
+        hub.files["stock-sync/hub.json"] = syncPrettyJson(
+            syncObjectOf(
+                "format" to "crummystock.hub",
+                "version" to 3L,
+                "hubId" to "hub-12345678",
+                "createdAt" to 1L,
+                "updatedAt" to 1L,
+                "updatedBy" to "dev-aaaaaaaaaaaa",
+                "seq" to 1L,
+                "head" to "r000001-dev-aaaaaaaaaaaa",
+                "snapshotSeq" to 0L,
+                "snapshotPath" to "",
+                "catalogOwner" to "dev-aaaaaaaaaaaa",
+                "mainLocation" to "loc-11111111",
+                "stockPoolId" to "pool-hub-abcd",
+                "locations" to syncArray(),
+                "devices" to syncArray(),
+                "revs" to syncArray().apply {
+                    add(
+                        syncObjectOf(
+                            "seq" to 1L,
+                            "revId" to "r000001-dev-aaaaaaaaaaaa",
+                            "path" to "revs/r000001-dev-aaaaaaaaaaaa.json",
+                            "deviceId" to "dev-aaaaaaaaaaaa",
+                            "locationId" to "loc-11111111",
+                            "kind" to "main",
+                            "at" to 1L,
+                        )
+                    )
+                },
+            )
+        )
+        hub.files["stock-sync/revs/r000001-dev-aaaaaaaaaaaa.json"] = syncPrettyJson(
+            syncObjectOf(
+                "format" to "crummystock.rev",
+                "version" to 2L,
+                "revId" to "r000001-dev-aaaaaaaaaaaa",
+                "seq" to 1L,
+                "prevSeq" to 0L,
+                "at" to 1L,
+                "deviceId" to "dev-aaaaaaaaaaaa",
+                "locationId" to "loc-11111111",
+                "kind" to "main",
+                "ops" to syncArray().apply {
+                    add(
+                        syncObjectOf(
+                            "op" to "set", "kind" to "product", "uuid" to productUuid, "at" to 1L,
+                            "fields" to syncObjectOf(
+                                "name" to "Tea", "barcode" to "T1", "priceCents" to 300L,
+                                "categoryUuid" to "", "imageHash" to "",
+                            ),
+                        )
+                    )
+                    add(
+                        syncObjectOf(
+                            "op" to "stock", "uuid" to productUuid, "locationId" to "loc-11111111",
+                            "value" to 10L, "at" to 1L, "reason" to "",
+                        )
+                    )
+                    add(
+                        syncObjectOf(
+                            "op" to "add", "kind" to "stockEvent", "uuid" to "evt-old-pool", "at" to 1L,
+                            "fields" to syncObjectOf(
+                                "productUuid" to productUuid, "poolId" to "pool-old", "delta" to 10L,
+                                "reason" to "opening", "kind" to "delta", "baseSeq" to 0L, "baseAt" to 0L,
+                                "deviceId" to "dev-aaaaaaaaaaaa", "sourceUuid" to "", "at" to 1L,
+                                "conflicted" to 0L,
+                            ),
+                        )
+                    )
+                },
+            )
+        )
+
+        val branch = device(
+            id = "mismatch-branch",
+            locationId = "loc-bbbbbbbb",
+            pool = "pool-b",
+            main = false,
+            quantity = 10,
+            productUuid = productUuid,
+            barcode = "T1",
+        )
+        val joinError = runCatching { branch.sync(hub) }.exceptionOrNull()
+        assertTrue(joinError is SharedPoolJoinRequiredException)
+        val join = joinError as SharedPoolJoinRequiredException
+        SharedPoolJoinResolver.resolve(
+            context = branch.context,
+            dao = branch.dao,
+            join = SyncPoolJoin(join.hubPoolId, join.localEventCount),
+            addLocalStock = false,
+        )
+        branch.pool = "pool-hub-abcd"
+        branch.sync(hub)
+        assertEquals(10, branch.quantity())
+        assertEquals("pool-hub-abcd", StockPool.joinedPoolId(branch.context))
+        repeat(3) {
+            branch.sync(hub)
+            assertEquals(10, branch.quantity())
+        }
+
+        // A brand-new device sees the same older event id on the hub and must not loop either.
+        val fresh = device("mismatch-fresh", "loc-cccccccc", "pool-c", main = false, quantity = null)
+        fresh.sync(hub)
+        assertEquals(10, fresh.quantity())
+        repeat(2) {
+            fresh.sync(hub)
+            assertEquals(10, fresh.quantity())
+        }
+    }
+
     private suspend fun joinBranch(
         hub: InMemoryHub,
         hubPool: String,

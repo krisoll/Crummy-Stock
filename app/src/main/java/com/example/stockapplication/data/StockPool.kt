@@ -19,6 +19,7 @@ object StockPool {
     private const val PREFS = "stock_pool"
     private const val KEY_POOL = "pool_id"
     private const val KEY_SEED_DISABLED = "seed_disabled"
+    private const val KEY_JOINED_POOL = "joined_pool"
 
     /** Loads the install's pool id once. Safe to call more than once. */
     fun initialize(context: Context) {
@@ -57,4 +58,23 @@ object StockPool {
 
     fun isSeedDisabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_SEED_DISABLED, false)
+
+    /**
+     * The hub pool this device has already joined (explicitly, or by adopting an empty ledger).
+     * Once joined, hub-origin events carrying an older pool id must not reopen the join prompt.
+     */
+    fun markJoined(context: Context, poolId: String) {
+        val clean = poolId.trim()
+        if (clean.isEmpty()) return
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_JOINED_POOL, clean)
+            .apply()
+    }
+
+    fun joinedPoolId(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_JOINED_POOL, "")
+            .orEmpty()
+            .trim()
 }

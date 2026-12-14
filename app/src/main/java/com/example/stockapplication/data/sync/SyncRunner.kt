@@ -302,6 +302,7 @@ internal class SyncRunner(
         )
         StockPool.adopt(context, poolId)
         StockPool.markSeedDisabled(context)
+        StockPool.markJoined(context, poolId)
         return true
     }
 
@@ -337,9 +338,11 @@ internal class SyncRunner(
         if (hubPool.isNotEmpty()) {
             val events = dao.snapshotStockEvents()
             when {
-                events.isEmpty() -> if (StockPool.id != hubPool) StockPool.adopt(context, hubPool)
-                events.all { it.poolId == hubPool } -> {
+                events.isEmpty() ||
+                    events.all { it.poolId == hubPool } ||
+                    StockPool.joinedPoolId(context) == hubPool -> {
                     if (StockPool.id != hubPool) StockPool.adopt(context, hubPool)
+                    if (StockPool.joinedPoolId(context) != hubPool) StockPool.markJoined(context, hubPool)
                 }
                 else -> {
                     /* Replacing or adding local counts is a user decision (docs/SYNC.md join flow).
