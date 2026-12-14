@@ -271,11 +271,26 @@ object SyncEngine {
     }
 
     private fun dropHidden(state: SyncObject): SyncObject {
+        /* One tombstone index per pass: a cleanup revision can carry thousands of deletes, and
+           scanning the tombstone list once per row made applying it quadratic. */
+        val tombs = HashMap<String, SyncObject>()
+        list(state, "tombstones").forEach { item ->
+            val tomb = item as? SyncObject ?: return@forEach
+            val key = tomb["kind"].syncStr() + "|" + tomb["uuid"].syncStr()
+            val current = tombs[key]
+            if (current == null || tomb["seq"].syncNum() > current["seq"].syncNum()) tombs[key] = tomb
+        }
         allLists(state).forEach { (key, rows) ->
+            if (key == "stock" || key == "images" || key == "requests" || key == "tombstones") return@forEach
             val keep = ArrayList<Any?>(rows.size)
             rows.forEach { item ->
                 val row = item as? SyncObject ?: return@forEach
-                if (hidden(state, key, row) == null) keep.add(row)
+                val tomb = if (key == "lines") {
+                    tombs["order|" + row["orderUuid"].syncStr()]
+                } else {
+                    tombs[listKind(key) + "|" + row["uuid"].syncStr()]
+                }
+                if (tomb == null || tomb["seq"].syncNum() < row["seq"].syncNum()) keep.add(row)
             }
             rows.clear()
             rows.addAll(keep)
@@ -308,7 +323,7 @@ object SyncEngine {
         dropHidden(state)
     }
 
-    private fun applyDeletes(state: SyncObject, deletes: Any?, rev: SyncObject) {
+    private fun applyDeletes(state: SyncObject, deletes: Any?, rev: SyncObject, dropAfter: Boolean = true) {
         val list = deletes as? SyncArray ?: return
         val seq = rev["seq"].syncNum()
         val at = rev["at"].syncNum()
@@ -338,7 +353,7 @@ object SyncEngine {
                 )
             }
         }
-        dropHidden(state)
+        if (dropAfter) dropHidden(state)
     }
 
     /**
@@ -603,6 +618,7 @@ object SyncEngine {
                         add(syncObjectOf("kind" to kind, "uuid" to uuid, "reason" to op["reason"]))
                     },
                     rev,
+                    dropAfter = false,
                 )
 
                 "stock" -> {

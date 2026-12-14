@@ -5,8 +5,13 @@ import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import com.example.stockapplication.data.Category
+import com.example.stockapplication.data.PaymentMethod
 import com.example.stockapplication.data.Product
 import com.example.stockapplication.data.ProductTag
+import com.example.stockapplication.data.Promo
+import com.example.stockapplication.data.PromoKind
+import com.example.stockapplication.data.Sale
+import com.example.stockapplication.data.SaleOrder
 import com.example.stockapplication.data.StockDao
 import com.example.stockapplication.data.StockDatabase
 import com.example.stockapplication.data.Tag
@@ -598,6 +603,78 @@ class SyncBridgeTest {
         assertEquals(material.id, dao.snapshotMaterialEntryLines().single().materialId)
         assertEquals(1, dao.snapshotProductMaterials().size)
         assertEquals(material.id, dao.snapshotProductMaterials().single().materialId)
+    }
+
+    @Test
+    fun `applyState prunes duplicate orders lines and promos hidden by the cleaned hub state`() = runBlocking {
+        val productId = dao.insertProductRecord(
+            Product(
+                barcode = "B1", name = "Water", priceCents = 100, quantity = 3,
+                uuid = "prod-1", at = 1L, dirty = 0, stockSeq = 1, stockAt = 1, stockDirty = 0,
+            )
+        )
+        fun order(orderId: String, uuid: String) = SaleOrder(
+            orderId = orderId, soldAt = 10L, paymentMethod = PaymentMethod.CASH,
+            itemsSubtotalCents = 100, taxRateBasisPoints = 0, taxCents = 0,
+            cardFeeRateBasisPoints = 0, cardFeeCents = 0, totalCents = 100, itemCount = 1,
+            uuid = uuid, at = 1L, dirty = 0, locationId = config.locationId,
+        )
+        fun line(orderId: String, uuid: String) = Sale(
+            productId = productId, productName = "Water", barcode = "B1", quantity = 1,
+            unitPriceCents = 100, soldAt = 10L, orderId = orderId, uuid = uuid, at = 1L, dirty = 0,
+        )
+        dao.insertOrderRecord(order("ORD-1-2", "order-old"))
+        dao.insertOrderRecord(order("ORD-1", "order-keep"))
+        dao.insertSaleRecord(line("ORD-1-2", "line-old"))
+        dao.insertSaleRecord(line("ORD-1", "line-keep"))
+        dao.insertPromoRecord(Promo(name = "Promo", kind = PromoKind.CATEGORY, uuid = "promo-old", dirty = 0))
+        dao.insertPromoRecord(Promo(name = "Promo", kind = PromoKind.CATEGORY, uuid = "promo-keep", dirty = 0))
+
+        val state = SyncEngine.emptyState()
+        SyncEngine.list(state, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-1", "at" to 1L, "dirty" to 0L, "name" to "Water", "barcode" to "B1",
+                "priceCents" to 100L, "categoryUuid" to "", "imageHash" to "",
+            )
+        )
+        SyncEngine.list(state, "stock").add(
+            syncObjectOf(
+                "productUuid" to "prod-1", "locationId" to config.locationId, "quantity" to 3L,
+                "at" to 1L, "seq" to 1L, "reason" to "", "dirty" to 0L,
+            )
+        )
+        SyncEngine.list(state, "promos").add(
+            syncObjectOf(
+                "uuid" to "promo-keep", "at" to 1L, "seq" to 1L, "dirty" to 0L, "name" to "Promo",
+                "kind" to "CATEGORY", "categoryUuid" to "", "productUuids" to syncArray(),
+                "thresholdQuantity" to 1L, "discountType" to "FIXED", "discountPercentBasisPoints" to 0L,
+                "discountFixedCents" to 100L, "enabled" to 1L, "startsAt" to null, "endsAt" to null,
+            )
+        )
+        SyncEngine.list(state, "orders").add(
+            syncObjectOf(
+                "uuid" to "order-keep", "at" to 1L, "seq" to 1L, "dirty" to 0L, "orderId" to "ORD-1",
+                "soldAt" to 10L, "paymentMethod" to "CASH", "itemsSubtotalCents" to 100L,
+                "promoDiscountCents" to 0L, "promoName" to "", "taxRateBasisPoints" to 0L,
+                "taxCents" to 0L, "cardFeeRateBasisPoints" to 0L, "cardFeeFixedCents" to 0L,
+                "cardFeeCents" to 0L, "totalCents" to 100L, "itemCount" to 1L, "note" to "",
+                "locationId" to config.locationId,
+            )
+        )
+        SyncEngine.list(state, "lines").add(
+            syncObjectOf(
+                "uuid" to "line-keep", "at" to 1L, "seq" to 1L, "dirty" to 0L,
+                "productUuid" to "prod-1", "orderUuid" to "order-keep", "productName" to "Water",
+                "barcode" to "B1", "quantity" to 1L, "unitPriceCents" to 100L, "totalCents" to 100L,
+                "soldAt" to 10L, "soldAtIso" to "",
+            )
+        )
+
+        db.withTransaction { bridge.applyState(state, config) }
+
+        assertEquals(listOf("order-keep"), dao.snapshotOrders().map { it.uuid })
+        assertEquals(listOf("line-keep"), dao.snapshotSales().map { it.uuid })
+        assertEquals(listOf("promo-keep"), dao.snapshotPromos().map { it.uuid })
     }
 }
 

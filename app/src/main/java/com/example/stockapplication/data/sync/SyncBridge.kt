@@ -1280,6 +1280,8 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
         val keepEntries = entries.uuidSet()
         val keepEntryLines = entryLines.uuidSet()
         val keepProductMaterials = productMaterials.uuidSet()
+        val keepOrders = orders.uuidSet()
+        val keepLines = lines.uuidSet()
 
         dao.snapshotCategories().forEach { if (it.uuid.isNotBlank() && it.uuid !in keepCategories) dao.deleteCategoryByUuid(it.uuid) }
         dao.snapshotTags().forEach { if (it.uuid.isNotBlank() && it.uuid !in keepTags) dao.deleteTagByUuid(it.uuid) }
@@ -1294,6 +1296,10 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
         dao.snapshotProductMaterials().forEach {
             if (it.uuid.isNotBlank() && it.uuid !in keepProductMaterials) dao.deleteProductMaterialByUuid(it.uuid)
         }
+        /* Orders and sale lines are append-only on the wire, but a cleanup revision can hide old
+           duplicates with tombstones. Drop local rows the synced state no longer contains. */
+        dao.snapshotOrders().forEach { if (it.uuid.isNotBlank() && it.uuid !in keepOrders) dao.deleteOrderRecord(it) }
+        dao.snapshotSales().forEach { if (it.uuid.isNotBlank() && it.uuid !in keepLines) dao.deleteSaleRecord(it) }
 
         val preferredCategories = hubState?.let { SyncEngine.list(it, "categories").objects().uuidSet() }.orEmpty()
         val preferredTags = hubState?.let { SyncEngine.list(it, "tags").objects().uuidSet() }.orEmpty()
