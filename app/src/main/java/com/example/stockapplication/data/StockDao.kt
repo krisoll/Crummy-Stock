@@ -1120,10 +1120,10 @@ interface StockDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertStockEvents(events: List<StockEvent>)
 
-    @Query("UPDATE stock_events SET seq = :seq, dirty = 0 WHERE uuid IN (:uuids)")
+    @Query("UPDATE stock_events SET seq = CASE WHEN seq = 0 THEN :seq ELSE seq END, dirty = 0 WHERE uuid IN (:uuids)")
     suspend fun clearStockEventsDirty(uuids: List<String>, seq: Long)
 
-    @Query("UPDATE stock_events SET conflicted = :conflicted WHERE uuid = :uuid")
+    @Query("UPDATE stock_events SET conflicted = :conflicted, dirty = 1 WHERE uuid = :uuid AND conflicted != :conflicted")
     suspend fun setStockEventConflicted(uuid: String, conflicted: Int)
 
     /**

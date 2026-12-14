@@ -133,7 +133,7 @@ object SyncEngine {
         val out = ArrayList<Pair<String, SyncArray>>(16)
         CATALOG_KEYS.forEach { out.add(it to list(state, it)) }
         out.add("stock" to list(state, "stock"))
-        (state["stockEvents"] as? SyncArray)?.let { out.add("stockEvents" to it) }
+        out.add("stockEvents" to state.syncRows("stockEvents"))
         out.add("requests" to list(state, "requests"))
         out.add("images" to list(state, "images"))
         out.add("tombstones" to list(state, "tombstones"))
@@ -242,6 +242,7 @@ object SyncEngine {
         allLists(state).forEach { (_, rows) ->
             rows.sortWith { a, b -> rowOrder(a as SyncObject, b as SyncObject) }
         }
+        (state["stockEvents"] as? SyncArray)?.let { if (it.isEmpty()) state.remove("stockEvents") }
         return state
     }
 
@@ -505,11 +506,23 @@ object SyncEngine {
                        the same sale twice. */
                     if (kind == "stockEvent") {
                         val rows = state.syncRows("stockEvents")
-                        if (uuid.isEmpty() || find(rows, "stockEvents", uuid) != null) return@forEach
-                        val row = normaliseRow(syncClone(op["fields"] ?: syncObject()) as SyncObject, at)
+                        if (uuid.isEmpty()) return@forEach
+                        val fields = op["fields"] as? SyncObject ?: syncObject()
+                        val existing = find(rows, "stockEvents", uuid)
+                        /* Events are immutable except for the conflict marker. A retried push can
+                           therefore update an already-known stale stocktake so every device agrees
+                           it was rejected. */
+                        if (existing != null) {
+                            if (fields["conflicted"].syncTruthy() && !existing["conflicted"].syncTruthy()) {
+                                existing["conflicted"] = 1L
+                            }
+                            return@forEach
+                        }
+                        val row = normaliseRow(syncClone(fields) as SyncObject, at)
                         if (row["productUuid"].syncStr().isEmpty() || row["poolId"].syncStr().isEmpty()) {
                             return@forEach
                         }
+                        row["conflicted"] = if (row["conflicted"].syncTruthy()) 1L else 0L
                         row["uuid"] = uuid
                         row["seq"] = seq
                         row["at"] = at
@@ -930,6 +943,7 @@ object SyncEngine {
                         "deviceId" to row["deviceId"].syncStr(),
                         "sourceUuid" to row["sourceUuid"].syncStr(),
                         "at" to row["at"].syncNum(),
+                        "conflicted" to if (row["conflicted"].syncTruthy()) 1L else 0L,
                     ),
                 ),
                 "stock",

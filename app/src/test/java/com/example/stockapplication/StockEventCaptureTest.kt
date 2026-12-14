@@ -90,13 +90,15 @@ class StockEventCaptureTest {
         assertEquals(5, dao.findById(id)!!.quantity)
         val events = dao.snapshotStockEvents()
         assertEquals(2, events.size)
-        assertEquals("opening", events.first().reason)
-        assertEquals("transfer-in", events.last().reason)
-        assertEquals(3, events.last().delta)
+        val opening = events.single { it.reason == "opening" }
+        val transfer = events.single { it.reason == "transfer-in" }
+        assertEquals(2, opening.delta)
+        assertEquals(3, transfer.delta)
     }
 
     @Test
-    fun `a quantity edit is a stocktake with the old revision as its base`() = runBlocking {        val id = dao.insertProduct(
+    fun `a quantity edit is a stocktake with the old revision as its base`() = runBlocking {
+        val id = dao.insertProduct(
             Product(barcode = "B1", name = "Water", quantity = 5, uuid = "prod-1")
         )
         val current = dao.findById(id)!!

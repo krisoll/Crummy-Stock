@@ -1065,8 +1065,8 @@
     <string name="sync_enabled">Sync this shop</string>
     <string name="sync_enabled_hint">Nothing is uploaded until you press a button. There are no accounts and no telemetry.</string>
     <string name="sync_transport">Where the hub lives</string>
-    <string name="sync_transport_github">GitHub repository</string>
-    <string name="sync_transport_folder">Shared folder</string>
+    <string name="sync_transport_github">GitHub</string>
+    <string name="sync_transport_folder">Folder</string>
     <string name="sync_repo">Repository</string>
     <string name="sync_branch">Branch</string>
     <string name="sync_prefix">Folder in the hub</string>
@@ -1076,9 +1076,9 @@
     <string name="sync_folder_choose">Choose folder</string>
     <string name="sync_this_shop">This shop</string>
     <string name="sync_role">Role</string>
-    <string name="sync_role_main">Main device (owns the catalog)</string>
-    <string name="sync_role_sub">Branch device (shared stock)</string>
-    <string name="sync_role_hint">The main inventory owns products, prices, categories, promos and photos. A branch owns its stock and sales; its catalogue edits reach main as requests. The first device to sync an empty hub becomes the main inventory; an existing hub keeps its main location, so a joining device becomes a branch.</string>
+    <string name="sync_role_main">Main device</string>
+    <string name="sync_role_sub">Branch device</string>
+    <string name="sync_role_hint">The Main device owns products, prices, categories, promos and photos. Branch devices share the stock pool; their catalogue edits reach Main as requests. The first device to sync an empty hub becomes Main; an existing hub keeps its main device.</string>
     <string name="sync_location_name">Location name</string>
     <string name="sync_device_name">This device</string>
     <string name="sync_identity">Location %1$s · device %2$s</string>

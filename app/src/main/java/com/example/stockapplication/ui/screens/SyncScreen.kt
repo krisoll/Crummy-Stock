@@ -5,6 +5,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -71,7 +73,7 @@ import java.util.Locale
  * settings. Nothing is written to the hub by opening this screen, and "Save" only stores what the
  * form says — the buttons at the top are the only things that talk to the network.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SyncScreen(
     manager: com.example.stockapplication.data.sync.SyncManager,
@@ -167,7 +169,11 @@ fun SyncScreen(
                 if (ui.busy) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Button(
                         onClick = {
                             scope.launch {
@@ -191,7 +197,11 @@ fun SyncScreen(
                         enabled = !ui.busy && draft.enabled && draft.hasHub,
                     ) { Text(stringResource(R.string.sync_pull)) }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     TextButton(
                         onClick = {
                             scope.launch {
@@ -225,7 +235,11 @@ fun SyncScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(stringResource(R.string.sync_transport), style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     FilterChip(
                         selected = draft.transport == SyncTransportKind.GITHUB,
                         onClick = { draft = draft.copy(transport = SyncTransportKind.GITHUB) },
@@ -288,7 +302,11 @@ fun SyncScreen(
             SyncCard {
                 Text(stringResource(R.string.sync_this_shop), style = MaterialTheme.typography.titleMedium)
                 Text(stringResource(R.string.sync_role), style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     FilterChip(
                         selected = draft.role == SyncRoleMain,
                         onClick = { draft = draft.copy(role = SyncRoleMain) },
@@ -404,7 +422,11 @@ fun SyncScreen(
             title = { Text(stringResource(R.string.sync_pool_join_title)) },
             text = { Text(stringResource(R.string.sync_pool_join_body)) },
             confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     TextButton(
                         onClick = {
                             scope.launch {

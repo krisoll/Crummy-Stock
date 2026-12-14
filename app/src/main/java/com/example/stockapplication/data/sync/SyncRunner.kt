@@ -56,6 +56,8 @@ internal class SyncRunner(
     private val bridge: SyncBridge,
     private val store: SyncConfigStore,
     initial: SyncConfig,
+    /** Overridable for unit tests with an in-memory hub; production uses the real transports. */
+    private val transportFactory: ((SyncConfig) -> SyncTransport)? = null,
 ) {
     private var config: SyncConfig = initial
     private val baseStore = SyncBaseStore(context)
@@ -116,8 +118,11 @@ internal class SyncRunner(
         (500L shl (attempt - 1)).coerceAtMost(8_000L) + Random.nextLong(0L, 300L)
 
     private suspend fun transport(): SyncTransport =
-        if (config.transport == SyncTransportKind.FOLDER) FolderTransport(context, config)
-        else GitHubTransport(context, config)
+        transportFactory?.invoke(config) ?: if (config.transport == SyncTransportKind.FOLDER) {
+            FolderTransport(context, config)
+        } else {
+            GitHubTransport(context, config)
+        }
 
     // ------------------------------------------------------------------ pull
 
@@ -274,6 +279,7 @@ internal class SyncRunner(
         localBefore: SyncObject,
         now: Long,
     ): Boolean {
+        if (StockPool.isSeedDisabled(context)) return false
         val poolId = hub["stockPoolId"].syncStr()
         if (poolId.isEmpty()) return false
         if (dao.snapshotStockEvents().isNotEmpty()) return false
@@ -295,6 +301,7 @@ internal class SyncRunner(
             }
         )
         StockPool.adopt(context, poolId)
+        StockPool.markSeedDisabled(context)
         return true
     }
 
@@ -378,7 +385,7 @@ internal class SyncRunner(
      */
     private fun cleanState(state: SyncObject, seq: Long): SyncObject {
         val out = syncClone(state) as SyncObject
-        (SyncEngine.CATALOG_KEYS + listOf("stock", "requests", "images", "tombstones", "orders", "lines"))
+        (SyncEngine.CATALOG_KEYS + listOf("stock", "stockEvents", "requests", "images", "tombstones", "orders", "lines"))
             .forEach { key ->
                 val rows = SyncEngine.list(out, key)
                 val keep = rows.filter { item ->

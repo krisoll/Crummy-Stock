@@ -18,6 +18,7 @@ object StockPool {
 
     private const val PREFS = "stock_pool"
     private const val KEY_POOL = "pool_id"
+    private const val KEY_SEED_DISABLED = "seed_disabled"
 
     /** Loads the install's pool id once. Safe to call more than once. */
     fun initialize(context: Context) {
@@ -41,4 +42,19 @@ object StockPool {
             .putString(KEY_POOL, clean)
             .apply()
     }
+
+    /**
+     * A device that has explicitly joined a pool (Add or Replace) must never seed its old local
+     * counts as a fresh baseline on a later pull: the join choice already settled that stock.
+     * The same applies after a legacy branch seeds its one-time drift.
+     */
+    fun markSeedDisabled(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SEED_DISABLED, true)
+            .apply()
+    }
+
+    fun isSeedDisabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_SEED_DISABLED, false)
 }

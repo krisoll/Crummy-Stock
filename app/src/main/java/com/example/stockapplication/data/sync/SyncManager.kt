@@ -16,7 +16,6 @@ import com.example.stockapplication.data.PromoKind
 import com.example.stockapplication.data.Provider
 import com.example.stockapplication.data.StockDao
 import com.example.stockapplication.data.StockDatabase
-import com.example.stockapplication.data.StockPool
 import com.example.stockapplication.data.SyncLocation
 import com.example.stockapplication.data.SyncRequest
 import com.example.stockapplication.data.SyncRoleSub
@@ -142,12 +141,7 @@ class SyncManager(
      */
     suspend fun resolvePoolJoin(addLocalStock: Boolean): Boolean = withContext(Dispatchers.IO) {
         val join = _state.value.poolJoin ?: return@withContext false
-        if (addLocalStock) {
-            dao.addLocalStockToSharedPool(join.hubPoolId)
-        } else {
-            dao.clearStockEvents()
-        }
-        StockPool.adopt(context, join.hubPoolId)
+        SharedPoolJoinResolver.resolve(context, dao, join, addLocalStock)
         _state.value = _state.value.copy(poolJoin = null, error = "")
         true
     }
