@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -72,6 +73,7 @@ import com.example.stockapplication.data.ProductGroup
 import com.example.stockapplication.data.Promo
 import com.example.stockapplication.data.Tag
 import com.example.stockapplication.data.formatCents
+import com.example.stockapplication.data.sync.SyncHealth
 import com.example.stockapplication.data.sync.SyncStatus
 import com.example.stockapplication.ui.components.ProductThumbnail
 import com.example.stockapplication.data.InventoryViewMode
@@ -105,6 +107,8 @@ fun InventoryScreen(
     /** Compact sync health shown above the list; tapping it opens the Sync panel. */
     syncStatus: SyncStatus,
     onOpenSync: () -> Unit,
+    /** Runs a sync from the Inventory menu, or opens the Sync panel when it is not set up. */
+    onSyncNow: () -> Unit = {},
     /** Stocktakes that arrived against a newer revision and need a recount. */
     conflictedStockCount: Int = 0,
     onTabChange: (InventoryTab) -> Unit,
@@ -253,6 +257,8 @@ fun InventoryScreen(
                     state = state,
                     menuExpanded = menuExpanded,
                     onMenuExpandedChange = { menuExpanded = it },
+                    syncStatus = syncStatus,
+                    onSyncNow = onSyncNow,
                     onEditCategoriesClick = onEditCategoriesClick,
                     onEditTagsClick = onEditTagsClick,
                     tagsEnabled = tagsEnabled,
@@ -290,6 +296,8 @@ private fun InventoryTabBody(
     state: InventoryUiState,
     menuExpanded: Boolean,
     onMenuExpandedChange: (Boolean) -> Unit,
+    syncStatus: SyncStatus,
+    onSyncNow: () -> Unit,
     onEditCategoriesClick: () -> Unit,
     onEditTagsClick: () -> Unit,
     tagsEnabled: Boolean,
@@ -410,6 +418,32 @@ private fun InventoryTabBody(
                     expanded = menuExpanded,
                     onDismissRequest = { onMenuExpandedChange(false) }
                 ) {
+                    // Sync is a routine inventory action, not configuration, so it sits first.
+                    // Off/setup states offer the entry point ("Sync"); configured states run one.
+                    val syncReady = syncStatus.health != SyncHealth.OFF &&
+                        syncStatus.health != SyncHealth.SETUP
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(
+                                    when {
+                                        syncStatus.health == SyncHealth.SYNCING -> R.string.sync_state_syncing
+                                        syncReady -> R.string.sync_now
+                                        else -> R.string.sync_title
+                                    }
+                                )
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.Sync, contentDescription = null)
+                        },
+                        enabled = syncStatus.health != SyncHealth.SYNCING,
+                        onClick = {
+                            onMenuExpandedChange(false)
+                            onSyncNow()
+                        }
+                    )
+                    HorizontalDivider()
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.category_menu_edit)) },
                         leadingIcon = {

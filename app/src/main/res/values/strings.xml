@@ -1084,7 +1084,6 @@
     <string name="sync_identity">Location %1$s · device %2$s</string>
     <string name="sync_photos">Sync product photos</string>
     <string name="sync_photos_hint">Photos travel by content hash, so the same picture is stored once and never uploaded twice.</string>
-    <string name="sync_check_on_open">Ask to sync when the app opens</string>
     <string name="sync_save">Save settings</string>
     <string name="sync_locations">Devices</string>
     <string name="sync_requests">Waiting for main</string>
@@ -1096,7 +1095,4 @@
     <string name="settings_sync_open">Open sync</string>
     <string name="sync_default_location">Main shop</string>
     <string name="sync_default_device">This phone</string>
-    <string name="sync_prompt_title">Sync now?</string>
-    <string name="sync_prompt_body">This shop is set up to sync with its hub. Nothing is uploaded until you say yes.</string>
-    <string name="sync_prompt_yes">Sync now</string>
-    <string name="sync_prompt_no">Not now</string></resources>
+</resources>

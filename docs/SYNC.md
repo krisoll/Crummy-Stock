@@ -17,8 +17,8 @@ catalogue. Sync is optional and manual: nothing is uploaded until you press **Sy
    role.
 3. On each branch phone, enable sync with the same hub, choose **Branch**, and give it its own
    name. Every device sells, counts and restocks the same shared quantity.
-4. Press **Sync now** on each device. The optional "ask to sync when the app opens" prompt asks
-   first and never uploads by itself.
+4. Press **Sync now** on each device, or use **Sync now** in the Inventory overflow menu. Sync
+   never uploads on its own.
 
 ## Roles
 

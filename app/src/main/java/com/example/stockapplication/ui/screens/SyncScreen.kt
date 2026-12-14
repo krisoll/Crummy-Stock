@@ -337,10 +337,6 @@ fun SyncScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.sync_check_on_open), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                    Switch(checked = draft.checkOnOpen, onCheckedChange = { draft = draft.copy(checkOnOpen = it) })
-                }
                 Button(
                     onClick = { scope.launch { manager.saveConfig(draft) } },
                     modifier = Modifier.fillMaxWidth(),

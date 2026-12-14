@@ -31,8 +31,6 @@ data class SyncConfig(
     val locationName: String = "",
     val deviceName: String = "",
     val photos: Boolean = true,
-    /** Ask before the first sync after launch. The prompt never syncs on its own. */
-    val checkOnOpen: Boolean = true,
     val lastSeq: Long = 0L,
     val lastSyncAt: Long = 0L,
 ) {
@@ -75,7 +73,6 @@ class SyncConfigStore(private val context: Context) {
             locationName = prefs.getString(KEY_LOCATION_NAME, "")!!,
             deviceName = prefs.getString(KEY_DEVICE_NAME, "")!!,
             photos = prefs.getBoolean(KEY_PHOTOS, true),
-            checkOnOpen = prefs.getBoolean(KEY_CHECK, true),
             lastSeq = prefs.getLong(KEY_LAST_SEQ, 0L),
             lastSyncAt = prefs.getLong(KEY_LAST_SYNC, 0L),
         )
@@ -96,7 +93,6 @@ class SyncConfigStore(private val context: Context) {
             putString(KEY_LOCATION_NAME, config.locationName)
             putString(KEY_DEVICE_NAME, config.deviceName)
             putBoolean(KEY_PHOTOS, config.photos)
-            putBoolean(KEY_CHECK, config.checkOnOpen)
             putLong(KEY_LAST_SEQ, config.lastSeq)
             putLong(KEY_LAST_SYNC, config.lastSyncAt)
         }
@@ -141,7 +137,6 @@ class SyncConfigStore(private val context: Context) {
         private const val KEY_LOCATION_NAME = "locationName"
         private const val KEY_DEVICE_NAME = "deviceName"
         private const val KEY_PHOTOS = "photos"
-        private const val KEY_CHECK = "checkOnOpen"
         private const val KEY_LAST_SEQ = "lastSeq"
         private const val KEY_LAST_SYNC = "lastSyncAt"
     }

@@ -1075,7 +1075,6 @@
     <string name="sync_identity">Local %1$s · dispositivo %2$s</string>
     <string name="sync_photos">Sincronizar fotos de productos</string>
     <string name="sync_photos_hint">Las fotos viajan por hash de contenido, así que la misma imagen se guarda una vez y no se sube dos veces.</string>
-    <string name="sync_check_on_open">Preguntar al abrir la app</string>
     <string name="sync_save">Guardar ajustes</string>
     <string name="sync_locations">Dispositivos</string>
     <string name="sync_requests">Esperando al principal</string>
@@ -1087,7 +1086,4 @@
     <string name="settings_sync_open">Abrir sincronización</string>
     <string name="sync_default_location">Tienda principal</string>
     <string name="sync_default_device">Este teléfono</string>
-    <string name="sync_prompt_title">¿Sincronizar ahora?</string>
-    <string name="sync_prompt_body">Esta tienda está configurada para sincronizarse con su hub. No se sube nada hasta que digas que sí.</string>
-    <string name="sync_prompt_yes">Sincronizar</string>
-    <string name="sync_prompt_no">Ahora no</string></resources>
+</resources>

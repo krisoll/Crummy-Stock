@@ -744,7 +744,6 @@ fun StockApp(
         pendingChanges = pendingSyncChanges,
     )
     var syncOpen by rememberSaveable { mutableStateOf(false) }
-    var syncPrompted by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = syncOpen) { syncOpen = false }
     LaunchedEffect(Unit) {
         syncManager.initialize(
@@ -773,29 +772,6 @@ fun StockApp(
         changelogManager.checkForChangelog()
         delay(1_000)
         updateManager.checkIfDue()
-    }
-
-    if (!syncPrompted && syncUi.config.enabled && syncUi.config.checkOnOpen &&
-        syncUi.config.hasHub && !syncUi.busy
-    ) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { syncPrompted = true },
-            title = { Text(stringResource(R.string.sync_prompt_title)) },
-            text = { Text(stringResource(R.string.sync_prompt_body)) },
-            confirmButton = {
-                androidx.compose.material3.TextButton(
-                    onClick = {
-                        syncPrompted = true
-                        scope.launch { syncManager.syncWithImageIndex(SyncMode.SYNC) }
-                    }
-                ) { Text(stringResource(R.string.sync_prompt_yes)) }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { syncPrompted = true }) {
-                    Text(stringResource(R.string.sync_prompt_no))
-                }
-            },
-        )
     }
 
     // Android 17 (API 37) blocks local network access for apps that target 37 until the user
@@ -1035,6 +1011,13 @@ fun StockApp(
                         promos = promos,
                         syncStatus = syncStatus,
                         onOpenSync = { syncOpen = true },
+                        onSyncNow = {
+                            if (syncUi.config.enabled && syncUi.config.hasHub && !syncUi.busy) {
+                                scope.launch { syncManager.syncWithImageIndex(SyncMode.SYNC) }
+                            } else {
+                                syncOpen = true
+                            }
+                        },
                         conflictedStockCount = syncUi.conflictedStockEvents.size,
                         onTabChange = { inventoryTab = it },
                         onQueryChange = viewModel::setSearchQuery,
