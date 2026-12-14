@@ -16,12 +16,13 @@ import com.example.stockapplication.data.PromoKind
 import com.example.stockapplication.data.Provider
 import com.example.stockapplication.data.StockDao
 import com.example.stockapplication.data.StockDatabase
-import com.example.stockapplication.data.SyncIds
+import com.example.stockapplication.data.StockPool
 import com.example.stockapplication.data.SyncLocation
 import com.example.stockapplication.data.SyncRequest
 import com.example.stockapplication.data.SyncRoleSub
 import com.example.stockapplication.data.Tag
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,6 +41,10 @@ data class SyncUiState(
     val report: SyncReport? = null,
     val locations: List<SyncLocation> = emptyList(),
     val requests: List<SyncRequest> = emptyList(),
+    /** Stocktakes that arrived against a newer revision and were not applied. */
+    val conflictedStockEvents: List<com.example.stockapplication.data.StockEvent> = emptyList(),
+    /** Non-null when the user has to decide how local stock joins the hub's shared pool. */
+    val poolJoin: SyncPoolJoin? = null,
 )
 
 /**
@@ -60,6 +65,9 @@ class SyncManager(
     private val _state = MutableStateFlow(SyncUiState())
     val state: StateFlow<SyncUiState> = _state.asStateFlow()
 
+    /** Local work still waiting for a push; drives the colour-coded sync badge. */
+    val pendingChanges: Flow<Int> = dao.observePendingChangeCount()
+
     private var initialized = false
 
     /** Loads settings and mints this installation's identity once. Safe to call repeatedly. */
@@ -67,6 +75,7 @@ class SyncManager(
         val loaded = store.load()
         val withIdentity = store.ensureIdentity(loaded, defaultLocation, defaultDevice)
         if (withIdentity != loaded) store.save(withIdentity)
+        withContext(Dispatchers.IO) { dao.ensureOpeningStockEvents() }
         _state.value = _state.value.copy(config = withIdentity)
         refreshLists()
         initialized = true
@@ -83,6 +92,7 @@ class SyncManager(
         _state.value = _state.value.copy(
             locations = dao.getAllSyncLocations(),
             requests = dao.getRequests().filter { it.resolved == 0 },
+            conflictedStockEvents = dao.snapshotStockEvents().filter { it.conflicted != 0 },
         )
     }
 
@@ -104,6 +114,15 @@ class SyncManager(
             )
             refreshLists()
             report
+        } catch (join: SharedPoolJoinRequiredException) {
+            _state.value = _state.value.copy(
+                busy = false,
+                progress = "",
+                error = "",
+                lastMessage = "",
+                poolJoin = SyncPoolJoin(join.hubPoolId, join.localEventCount),
+            )
+            null
         } catch (error: Exception) {
             _state.value = _state.value.copy(
                 busy = false,
@@ -113,6 +132,28 @@ class SyncManager(
             )
             null
         }
+    }
+
+    /**
+     * Resolves the shared-pool join prompt, then the caller retries the sync.
+     *
+     * Adding keeps the net local quantity as new opening events in the hub pool. Replacing drops
+     * the local ledger and lets the hub's events define the count.
+     */
+    suspend fun resolvePoolJoin(addLocalStock: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val join = _state.value.poolJoin ?: return@withContext false
+        if (addLocalStock) {
+            dao.addLocalStockToSharedPool(join.hubPoolId)
+        } else {
+            dao.clearStockEvents()
+        }
+        StockPool.adopt(context, join.hubPoolId)
+        _state.value = _state.value.copy(poolJoin = null, error = "")
+        true
+    }
+
+    fun cancelPoolJoin() {
+        _state.value = _state.value.copy(poolJoin = null)
     }
 
     /** Runs the hashing pass a photo added before sync needs, then the requested session. */
@@ -308,50 +349,12 @@ class SyncManager(
     }
 
     /**
-     * Sends units from this location to another one as a transfer proposal.
+     * Accepts a transfer queued by an older app, adding the units to the shared pool as one event.
      *
-     * The sender's count drops now; the receiver adds them when it accepts, then republishes its
-     * own absolute stock and acks the request. Nothing is moved twice because the receiver records
-     * the accepted uuid in the request row itself (docs/SYNC.md §6.13).
+     * Shared stock has no per-location transfers any more; this only drains a request that was
+     * already in flight when the hub was converted. The event keeps the movement in the ledger, so
+     * the next materialisation does not erase it.
      */
-    suspend fun sendTransfer(productUuid: String, toLocation: String, units: Int): Boolean {
-        if (units <= 0 || toLocation.isBlank()) return false
-        val config = _state.value.config
-        return withContext(Dispatchers.IO) {
-            var ok = false
-            db.withTransaction {
-                val product = dao.snapshotProducts().firstOrNull { it.uuid == productUuid } ?: return@withTransaction
-                if (product.quantity < units) return@withTransaction
-                dao.updateProductRecord(product.copy(quantity = product.quantity - units, stockAt = System.currentTimeMillis(), stockDirty = 1))
-                dao.upsertRequest(
-                    SyncRequest(
-                        uuid = SyncIds.recordUuid(),
-                        kind = "transfer",
-                        targetUuid = productUuid,
-                        fieldsJson = syncStableStringify(
-                            syncObjectOf(
-                                "to" to toLocation,
-                                "delta" to units.toLong(),
-                                "from" to config.locationId,
-                            )
-                        ),
-                        at = System.currentTimeMillis(),
-                        seq = 0L,
-                        deviceId = config.deviceId,
-                        locationId = config.locationId,
-                        note = "",
-                        resolved = 0,
-                        dirty = 1,
-                    )
-                )
-                ok = true
-            }
-            refreshLists()
-            ok
-        }
-    }
-
-    /** Accepts a transfer addressed to this location: adds the units and acks the request. */
     suspend fun receiveTransfer(requestUuid: String): Boolean {
         val config = _state.value.config
         return withContext(Dispatchers.IO) {
@@ -366,14 +369,16 @@ class SyncManager(
                 if (delta <= 0) return@withTransaction
                 val product = dao.snapshotProducts().firstOrNull { it.uuid == request.targetUuid }
                     ?: return@withTransaction
-                dao.updateProductRecord(
-                    product.copy(
-                        quantity = product.quantity + delta,
-                        stockAt = System.currentTimeMillis(),
-                        stockDirty = 1,
+                val now = System.currentTimeMillis()
+                if (!dao.appendSharedStockDelta(
+                        productUuid = product.uuid,
+                        delta = delta,
+                        reason = "transfer-in",
+                        sourceUuid = request.uuid,
+                        now = now,
                     )
-                )
-                dao.upsertRequest(request.copy(resolved = 1, dirty = 1, at = System.currentTimeMillis()))
+                ) return@withTransaction
+                dao.upsertRequest(request.copy(resolved = 1, dirty = 1, at = now))
                 ok = true
             }
             refreshLists()

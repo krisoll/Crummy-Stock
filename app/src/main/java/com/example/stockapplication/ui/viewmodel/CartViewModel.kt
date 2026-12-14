@@ -112,6 +112,18 @@ data class CartUiState(
 const val PROMO_NAME_SEPARATOR = " + "
 
 /**
+ * A checkout that only failed because this device's cached count looked too low.
+ *
+ * In a shared pool the phone can be offline and stale while another device has stock, so the
+ * cashier is asked once before the sale is allowed to drive the pooled count negative.
+ */
+data class OversellPrompt(
+    val productName: String,
+    val available: Int,
+    val requested: Int,
+)
+
+/**
  * Owns the checkout cart. Kept separate from [InventoryViewModel] so that scanning during a sale
  * never mutates inventory until the cart is actually paid for.
  */
@@ -140,6 +152,10 @@ the
      */
     private val suppressedPromoIds = MutableStateFlow<Set<Long>>(emptySet())
     private val _messages = MutableStateFlow<CartMessage?>(null)
+    private val _oversellPrompt = MutableStateFlow<OversellPrompt?>(null)
+
+    /** Non-null while the “sell anyway?” confirmation is on screen. */
+    val oversellPrompt: StateFlow<OversellPrompt?> = _oversellPrompt.asStateFlow()
 
     /**
      * Clock for promo windows, swappable in tests.
@@ -331,7 +347,7 @@ the
     }
 
     /** Pays for the cart, deducting the promo, tax and (for card) the configured fee. */
-    fun checkout() {
+    fun checkout(allowNegative: Boolean = false) {
         val current = uiState.value
         if (!current.canCheckout) return
         isCheckingOut.value = true
@@ -350,37 +366,62 @@ the
                 // Every applying promo's name, joined: the order keeps one row for the sale, so
                 // the receipt has to name all of them or it under-reports what was given.
                 promoName = current.promoName,
+                allowNegative = allowNegative,
             )
             isCheckingOut.value = false
-            _messages.value = when (result) {
+            when (result) {
                 is StockRepository.CheckoutResult.Success -> {
+                    _oversellPrompt.value = null
                     lastOrder.value = result.order
                     cart.value = Cart()
                     // The note was consumed by this sale and must not leak into the next one.
                     note.value = ""
-                    CartMessage.CheckedOut(
+                    _messages.value = CartMessage.CheckedOut(
                         isCard = result.order.paymentMethod == PaymentMethod.CARD,
                         totalCents = result.order.totalCents,
                     )
                 }
 
                 StockRepository.CheckoutResult.EmptyCart ->
-                    CartMessage.Res(R.string.cart_empty_message)
+                    _messages.value = CartMessage.Res(R.string.cart_empty_message)
 
-                is StockRepository.CheckoutResult.InsufficientStock ->
-                    CartMessage.Res(
-                        R.string.cart_insufficient_stock,
-                        listOf(
-                            result.productName,
-                            result.requested.toString(),
-                            result.available.toString(),
+                is StockRepository.CheckoutResult.InsufficientStock -> {
+                    if (!allowNegative) {
+                        _oversellPrompt.value = OversellPrompt(
+                            productName = result.productName,
+                            available = result.available,
+                            requested = result.requested,
                         )
-                    )
+                    } else {
+                        _messages.value = CartMessage.Res(
+                            R.string.cart_insufficient_stock,
+                            listOf(
+                                result.productName,
+                                result.requested.toString(),
+                                result.available.toString(),
+                            )
+                        )
+                    }
+                }
 
                 is StockRepository.CheckoutResult.ProductNotFound ->
-                    CartMessage.Res(R.string.cart_product_missing, listOf(result.productName))
+                    _messages.value = CartMessage.Res(
+                        R.string.cart_product_missing,
+                        listOf(result.productName),
+                    )
             }
         }
+    }
+
+    /** Confirms the shared-stock warning and retries the same cart. */
+    fun confirmOversell() {
+        if (_oversellPrompt.value == null) return
+        _oversellPrompt.value = null
+        checkout(allowNegative = true)
+    }
+
+    fun dismissOversell() {
+        _oversellPrompt.value = null
     }
 
     fun dismissReceipt() {

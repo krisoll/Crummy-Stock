@@ -26,6 +26,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SyncRequest::class,
         SyncLocation::class,
         SyncImage::class,
+        StockEvent::class,
     ],
     version = StockDatabase.SCHEMA_VERSION,
     exportSchema = false
@@ -40,7 +41,7 @@ abstract class StockDatabase : RoomDatabase() {
          * expect. Must match the `version` above; kept as a constant so the exporter and the
          * `@Database` annotation cannot drift apart.
          */
-        const val SCHEMA_VERSION = 13
+        const val SCHEMA_VERSION = 14
 
         /**
          * The app's version name, read from the manifest so `build.gradle.kts` stays the single
@@ -455,6 +456,42 @@ abstract class StockDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v14 adds the shared-stock event ledger.
+         *
+         * The table is additive: existing products keep their quantity and v13 databases open
+         * unchanged. The first sync after upgrade migrates the old per-location rows into one
+         * pool; this migration only creates the storage.
+         */
+        internal val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `stock_events` (" +
+                        "`uuid` TEXT NOT NULL, " +
+                        "`productUuid` TEXT NOT NULL, " +
+                        "`poolId` TEXT NOT NULL, " +
+                        "`delta` INTEGER NOT NULL, " +
+                        "`reason` TEXT NOT NULL, " +
+                        "`kind` TEXT NOT NULL, " +
+                        "`baseSeq` INTEGER NOT NULL, " +
+                        "`baseAt` INTEGER NOT NULL, " +
+                        "`deviceId` TEXT NOT NULL, " +
+                        "`sourceUuid` TEXT NOT NULL, " +
+                        "`at` INTEGER NOT NULL, " +
+                        "`seq` INTEGER NOT NULL, " +
+                        "`dirty` INTEGER NOT NULL, " +
+                        "`conflicted` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`uuid`))"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_stock_events_productUuid` ON `stock_events` (`productUuid`)")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_stock_events_poolId_productUuid` " +
+                        "ON `stock_events` (`poolId`, `productUuid`)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_stock_events_dirty` ON `stock_events` (`dirty`)")
+            }
+        }
+
         fun get(context: Context): StockDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -482,6 +519,7 @@ abstract class StockDatabase : RoomDatabase() {
                         MIGRATION_10_11,
                         MIGRATION_11_12,
                         MIGRATION_12_13,
+                        MIGRATION_13_14,
                     )
                     .fallbackToDestructiveMigration(dropAllTables = false)
                     .build().also { instance = it }

@@ -261,13 +261,25 @@ interface StockDao {
      * The uuid is generated here rather than in DDL because SQLite cannot call a UUID generator
      * from a migration (docs/SYNC.md §3).
      */
-    suspend fun insertProduct(product: Product): Long = insertProductRecord(
-        product.copy(
+    @Transaction
+    suspend fun insertProduct(product: Product): Long {
+        val now = System.currentTimeMillis()
+        val prepared = product.copy(
             uuid = product.uuid.ifBlank { SyncIds.recordUuid() },
-            at = System.currentTimeMillis(),
+            at = now,
             dirty = 1,
         )
-    )
+        val id = insertProductRecord(prepared)
+        /* Opening balance: a new shelf starts its own event history, so every later delta has a
+           zero point to sum from. A zero quantity needs no event. */
+        recordStockEvent(
+            product = prepared.copy(id = id),
+            delta = prepared.quantity,
+            reason = "opening",
+            now = now,
+        )
+        return id
+    }
 
     @Update
     suspend fun updateProductRecord(product: Product)
@@ -286,16 +298,52 @@ interface StockDao {
         val now = System.currentTimeMillis()
         val catalogChanged = existing == null || existing.catalogPart() != product.catalogPart()
         val stockChanged = existing == null || existing.quantity != product.quantity
+        val next = product.copy(
+            at = if (catalogChanged) now else product.at,
+            dirty = if (catalogChanged) 1 else product.dirty,
+            stockAt = if (stockChanged) now else product.stockAt,
+            stockDirty = if (stockChanged) 1 else product.stockDirty,
+            // A replaced photo has a new content hash; clear it so the sync pass re-hashes
+            // rather than publishing the old picture under the new file's name.
+            imageHash = if (existing != null && existing.imagePath != product.imagePath) "" else product.imageHash,
+        )
+        updateProductRecord(next)
+        /* A quantity edit in the product form is a manual stocktake. Its base is the revision the
+           row currently reflects, so a sale that landed since then is flagged instead of being
+           silently overwritten. */
+        if (existing != null && stockChanged) {
+            recordStockEvent(
+                product = next,
+                delta = next.quantity - existing.quantity,
+                reason = "stocktake",
+                kind = StockEventKind.STOCKTAKE,
+                baseSeq = existing.stockSeq,
+                baseAt = existing.stockAt.takeIf { it > 0L } ?: existing.at,
+                now = now,
+            )
+        }
+    }
+
+    /** A stock movement that must not re-stamp the catalogue side (sale, refund, restock). */
+    private suspend fun updateProductStock(
+        product: Product,
+        reason: String,
+        sourceUuid: String = "",
+        now: Long = System.currentTimeMillis(),
+    ) {
+        val existing = findById(product.id) ?: return
         updateProductRecord(
             product.copy(
-                at = if (catalogChanged) now else product.at,
-                dirty = if (catalogChanged) 1 else product.dirty,
-                stockAt = if (stockChanged) now else product.stockAt,
-                stockDirty = if (stockChanged) 1 else product.stockDirty,
-                // A replaced photo has a new content hash; clear it so the sync pass re-hashes
-                // rather than publishing the old picture under the new file's name.
-                imageHash = if (existing != null && existing.imagePath != product.imagePath) "" else product.imageHash,
+                stockAt = now,
+                stockDirty = 1,
             )
+        )
+        recordStockEvent(
+            product = product,
+            delta = product.quantity - existing.quantity,
+            reason = reason,
+            sourceUuid = sourceUuid,
+            now = now,
         )
     }
 
@@ -327,6 +375,7 @@ interface StockDao {
      */
     @Transaction
     suspend fun deleteProduct(product: Product) {
+        recordStockEvent(product.copy(quantity = 0), -product.quantity, "delete")
         writeTombstone(SyncKinds.PRODUCT, product.uuid)
         deleteProductRecord(product)
     }
@@ -424,13 +473,13 @@ interface StockDao {
      * sales log can never drift apart.
      */
     @Transaction
-    suspend fun completeSale(sale: Sale): SaleResult {
+    suspend fun completeSale(sale: Sale, allowNegative: Boolean = false): SaleResult {
         val product = findById(sale.productId) ?: return SaleResult.ProductNotFound
-        if (product.quantity < sale.quantity) {
+        if (!allowNegative && product.quantity < sale.quantity) {
             return SaleResult.InsufficientStock(product)
         }
         val updated = product.copy(quantity = product.quantity - sale.quantity)
-        updateProduct(updated)
+        updateProductStock(updated, "sale", sale.uuid)
         insertSale(sale)
         return SaleResult.Success(updated)
     }
@@ -441,13 +490,17 @@ interface StockDao {
      * leave inventory and the ledger disagreeing.
      */
     @Transaction
-    suspend fun completeOrder(order: SaleOrder, lines: List<Sale>): OrderResult {
+    suspend fun completeOrder(
+        order: SaleOrder,
+        lines: List<Sale>,
+        allowNegative: Boolean = false,
+    ): OrderResult {
         // Validate everything first — a failure halfway through must not consume stock.
         val products = mutableListOf<Product>()
         for (line in lines) {
             val product = findById(line.productId)
                 ?: return OrderResult.ProductNotFound(line.productName)
-            if (product.quantity < line.quantity) {
+            if (!allowNegative && product.quantity < line.quantity) {
                 return OrderResult.InsufficientStock(product, line.quantity)
             }
             products += product
@@ -455,7 +508,11 @@ interface StockDao {
 
         products.forEachIndexed { index, product ->
             val line = lines[index]
-            updateProduct(product.copy(quantity = product.quantity - line.quantity))
+            updateProductStock(
+                product.copy(quantity = product.quantity - line.quantity),
+                "sale",
+                line.uuid,
+            )
             insertSale(line)
         }
         insertOrder(order)
@@ -474,7 +531,7 @@ interface StockDao {
         val product = findById(sale.productId)
             ?: return CancelResult.ProductMissing(sale)
         val updated = product.copy(quantity = product.quantity + sale.quantity)
-        updateProduct(updated)
+        updateProductStock(updated, "refund", sale.uuid)
         return CancelResult.Success(sale, updated)
     }
 
@@ -491,7 +548,11 @@ interface StockDao {
         lines.forEach { line ->
             deleteSale(line)
             findById(line.productId)?.let { product ->
-                updateProduct(product.copy(quantity = product.quantity + line.quantity))
+                updateProductStock(
+                    product.copy(quantity = product.quantity + line.quantity),
+                    "refund",
+                    line.uuid,
+                )
             }
         }
         findOrder(orderId)?.let { order ->
@@ -1036,6 +1097,206 @@ interface StockDao {
     @Query("DELETE FROM sync_locations")
     suspend fun clearSyncLocations()
 
+    // ---- Shared stock events ----------------------------------------------
+
+    @Query("SELECT * FROM stock_events ORDER BY at ASC, uuid ASC")
+    fun observeStockEvents(): Flow<List<StockEvent>>
+
+    @Query("SELECT * FROM stock_events ORDER BY at ASC, uuid ASC")
+    suspend fun snapshotStockEvents(): List<StockEvent>
+
+    @Query("SELECT * FROM stock_events WHERE dirty = 1 ORDER BY at ASC, uuid ASC")
+    suspend fun getDirtyStockEvents(): List<StockEvent>
+
+    @Query("SELECT * FROM stock_events WHERE uuid = :uuid LIMIT 1")
+    suspend fun findStockEvent(uuid: String): StockEvent?
+
+    @Query("SELECT COUNT(*) FROM stock_events WHERE productUuid = :productUuid")
+    suspend fun countStockEventsForProduct(productUuid: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertStockEvent(event: StockEvent)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertStockEvents(events: List<StockEvent>)
+
+    @Query("UPDATE stock_events SET seq = :seq, dirty = 0 WHERE uuid IN (:uuids)")
+    suspend fun clearStockEventsDirty(uuids: List<String>, seq: Long)
+
+    @Query("UPDATE stock_events SET conflicted = :conflicted WHERE uuid = :uuid")
+    suspend fun setStockEventConflicted(uuid: String, conflicted: Int)
+
+    /**
+     * Appends one signed stock movement and marks it dirty for the next push.
+     *
+     * The product row is updated by the caller in the same transaction; the event is the durable
+     * merge record, the row is only the materialized view.
+     */
+    private suspend fun recordStockEvent(
+        product: Product,
+        delta: Int,
+        reason: String,
+        sourceUuid: String = "",
+        kind: String = StockEventKind.DELTA,
+        baseSeq: Long = 0L,
+        baseAt: Long = 0L,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        if (delta == 0 || product.uuid.isBlank()) return
+        val pool = StockPool.id.ifBlank { "local" }
+        /* If the app is moving stock before the asynchronous opening-balance pass has run, the
+           quantity before this movement is the missing zero point. Writing it first keeps the
+           ledger complete and prevents the movement from looking like the whole count. */
+        if (countStockEventsForProduct(product.uuid) == 0) {
+            val before = product.quantity - delta
+            if (before != 0) {
+                upsertStockEvent(
+                    StockEvent(
+                        uuid = SyncIds.recordUuid(),
+                        productUuid = product.uuid,
+                        poolId = pool,
+                        delta = before,
+                        reason = "opening",
+                        at = now,
+                        dirty = 1,
+                    )
+                )
+            }
+        }
+        upsertStockEvent(
+            StockEvent(
+                uuid = SyncIds.recordUuid(),
+                productUuid = product.uuid,
+                poolId = pool,
+                delta = delta,
+                reason = reason,
+                kind = kind,
+                baseSeq = baseSeq,
+                baseAt = baseAt,
+                at = now,
+                seq = 0L,
+                dirty = 1,
+            )
+        )
+    }
+
+    /**
+     * Appends one shared-pool movement and updates the cached quantity.
+     *
+     * Used to drain an old transfer request under shared stock: the event is the durable record,
+     * and [recordStockEvent] writes the missing opening balance first when the product has no
+     * ledger yet, so the movement cannot look like the whole count.
+     */
+    @Transaction
+    suspend fun appendSharedStockDelta(
+        productUuid: String,
+        delta: Int,
+        reason: String,
+        sourceUuid: String = "",
+        now: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val product = snapshotProducts().firstOrNull { it.uuid == productUuid } ?: return false
+        recordStockEvent(product, delta, reason, sourceUuid, now = now)
+        updateProductRecord(
+            product.copy(
+                quantity = product.quantity + delta,
+                stockAt = now,
+                stockDirty = 1,
+            )
+        )
+        return true
+    }
+
+    /**
+     * Gives every older product its opening balance in the shared ledger.
+     *
+     * v13 stores a quantity but has no movement history. The first launch after the upgrade writes
+     * one opening event per product, which is what lets the shared-pool materializer rebuild the
+     * current count from zero without inventing a second quantity. Idempotent: a product that
+     * already has any event is left alone.
+     */
+    @Transaction
+    suspend fun ensureOpeningStockEvents(now: Long = System.currentTimeMillis()) {
+        val seen = snapshotStockEvents().mapTo(HashSet()) { it.productUuid }
+        snapshotProducts().forEach { product ->
+            if (product.uuid.isBlank() || product.uuid in seen || product.quantity == 0) return@forEach
+            recordStockEvent(
+                product = product,
+                delta = product.quantity,
+                reason = "opening",
+                now = now,
+            )
+        }
+    }
+
+    @Query("DELETE FROM stock_events")
+    suspend fun clearStockEvents()
+
+    /**
+     * Keeps the net local stock but rewrites it as opening balances in [poolId].
+     *
+     * The event uuids cannot simply be re-pointed: the hub may already know them from the old
+     * pool, and an insert-if-absent event would be ignored. New uuids preserve the quantity and
+     * start a clean history in the shared pool.
+     */
+    @Transaction
+    suspend fun addLocalStockToSharedPool(
+        poolId: String,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        val sums = HashMap<String, Int>()
+        snapshotStockEvents().forEach { event ->
+            if (event.conflicted != 0) return@forEach
+            sums[event.productUuid] = (sums[event.productUuid] ?: 0) + event.delta
+        }
+        clearStockEvents()
+        sums.forEach { (productUuid, quantity) ->
+            if (productUuid.isBlank() || quantity == 0) return@forEach
+            upsertStockEvent(
+                StockEvent(
+                    uuid = SyncIds.recordUuid(),
+                    productUuid = productUuid,
+                    poolId = poolId,
+                    delta = quantity,
+                    reason = "join-add",
+                    at = now,
+                    seq = 0L,
+                    dirty = 1,
+                )
+            )
+        }
+    }
+
+    /**
+     * Replaces the local movement history with one opening event per product.
+     *
+     * Used once, when a v2 per-location hub is converged into a shared pool. The caller has already
+     * summed the synced location counts; [quantities] is that result, not the local product rows.
+     */
+    @Transaction
+    suspend fun replaceStockEventsWithOpeningBalances(
+        quantities: Map<String, Int>,
+        poolId: String,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        clearStockEvents()
+        quantities.forEach { (productUuid, quantity) ->
+            if (productUuid.isBlank() || quantity == 0) return@forEach
+            upsertStockEvent(
+                StockEvent(
+                    uuid = SyncIds.recordUuid(),
+                    productUuid = productUuid,
+                    poolId = poolId,
+                    delta = quantity,
+                    reason = "migration",
+                    at = now,
+                    seq = 0L,
+                    dirty = 1,
+                )
+            )
+        }
+    }
+
     // ---- Change tracking, per synced table (docs/SYNC.md §7.1) ------------
     //
     // The engine asks three things of each table: which rows still have no uuid (the backfill),
@@ -1071,6 +1332,56 @@ interface StockDao {
         """
     )
     suspend fun countRowsMissingUuid(): Int
+
+    /**
+     * How many local rows and queue entries still have to reach the hub.
+     *
+     * This decides whether the Sync badge says "changes waiting"; the exact number is not shown,
+     * because a single checkout touches several rows (order, sale line, stock) and would look like
+     * three separate edits. The Flow form updates the badge live; the suspend form is for tests
+     * and one-shot reads.
+     */
+    @Query(
+        """
+        SELECT (SELECT COUNT(*) FROM products WHERE dirty = 1 OR stockDirty = 1)
+             + (SELECT COUNT(*) FROM categories WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM tags WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM promos WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM providers WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM materials WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM material_entries WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM product_materials WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM material_entry_lines WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM sales WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM sale_orders WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM sync_requests WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM sync_tombstones WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM sync_images WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM stock_events WHERE dirty = 1)
+        """
+    )
+    suspend fun countPendingChanges(): Int
+
+    @Query(
+        """
+        SELECT (SELECT COUNT(*) FROM products WHERE dirty = 1 OR stockDirty = 1)
+             + (SELECT COUNT(*) FROM categories WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM tags WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM promos WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM providers WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM materials WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM material_entries WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM product_materials WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM material_entry_lines WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM sales WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM sale_orders WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM sync_requests WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM sync_tombstones WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM sync_images WHERE dirty = 1)
+             + (SELECT COUNT(*) FROM stock_events WHERE dirty = 1)
+        """
+    )
+    fun observePendingChangeCount(): Flow<Int>
 
     @Query("SELECT * FROM products WHERE dirty = 1")
     suspend fun getDirtyProducts(): List<Product>
@@ -1329,6 +1640,7 @@ interface StockDao {
             locationStock = getLocationStock(),
             syncRequests = getRequests(),
             syncLocations = getAllSyncLocations(),
+            stockEvents = snapshotStockEvents(),
         )
     }
 
@@ -1380,6 +1692,7 @@ interface StockDao {
             clearAllLocationStock()
             clearAllSyncRequests()
             clearSyncLocations()
+            clearStockEvents()
         }
 
         var categoriesAdded = 0
@@ -1668,6 +1981,12 @@ interface StockDao {
         if (contents.syncLocations.isNotEmpty()) {
             upsertSyncLocations(contents.syncLocations)
         }
+        if (contents.stockEvents.isNotEmpty()) {
+            upsertStockEvents(contents.stockEvents.map { it.copy(dirty = 1) })
+        }
+        /* A file written before the ledger existed has only quantities. Seed their opening
+           balances now so the restored shop can join a shared pool without inventing them later. */
+        ensureOpeningStockEvents()
 
         return ImportResult(
             categoriesAdded = categoriesAdded,
@@ -1773,7 +2092,7 @@ interface StockDao {
         if (amount <= 0) return findById(productId)
         val product = findById(productId) ?: return null
         val updated = product.copy(quantity = product.quantity + amount)
-        updateProduct(updated)
+        updateProductStock(updated, "restock")
         return updated
     }
 

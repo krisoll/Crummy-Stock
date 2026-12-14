@@ -65,8 +65,8 @@ android {
         applicationId = "com.krisoll.crummystock"
         minSdk = 24
         targetSdk = 37
-        versionCode = releaseVersionCode ?: 1_001_003
-        versionName = releaseVersionName ?: "1.1.3"
+        versionCode = releaseVersionCode ?: 1_002_000
+        versionName = releaseVersionName ?: "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

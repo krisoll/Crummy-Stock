@@ -1,5 +1,6 @@
 package com.example.stockapplication.data.sync
 
+import com.example.stockapplication.data.StockEventKind
 import java.util.UUID
 
 /**
@@ -26,6 +27,13 @@ import java.util.UUID
 object SyncEngine {
 
     const val VERSION = 2
+
+    /**
+     * Hub metadata version. Rev and snapshot files stay on [VERSION] until the web companion
+     * catches up; the hub version is what tells an older app that the shared-pool format is newer
+     * than it can read, so it refuses before touching any stock.
+     */
+    const val HUB_VERSION = 3
     const val FMT_HUB = "crummystock.hub"
     const val FMT_REV = "crummystock.rev"
     const val FMT_SNAPSHOT = "crummystock.snapshot"
@@ -94,6 +102,7 @@ object SyncEngine {
 
     fun list(state: SyncObject, key: String): SyncArray = when (key) {
         "stock" -> state.syncRows("stock")
+        "stockEvents" -> state.syncRowsOrEmpty("stockEvents")
         "requests" -> state.syncRows("requests")
         "images" -> state.syncRows("images")
         "tombstones" -> state.syncRows("tombstones")
@@ -124,6 +133,7 @@ object SyncEngine {
         val out = ArrayList<Pair<String, SyncArray>>(16)
         CATALOG_KEYS.forEach { out.add(it to list(state, it)) }
         out.add("stock" to list(state, "stock"))
+        (state["stockEvents"] as? SyncArray)?.let { out.add("stockEvents" to it) }
         out.add("requests" to list(state, "requests"))
         out.add("images" to list(state, "images"))
         out.add("tombstones" to list(state, "tombstones"))
@@ -134,6 +144,7 @@ object SyncEngine {
 
     fun listKind(key: String): String = when (key) {
         "stock" -> "stock"
+        "stockEvents" -> "stockEvent"
         "orders" -> "order"
         "lines" -> "saleLine"
         "requests" -> "request"
@@ -175,11 +186,19 @@ object SyncEngine {
                 if (key == "tombstones" && !(row["kind"].syncStr().isNotEmpty() && row["uuid"].syncStr().isNotEmpty())) continue
                 if (key == "images" && row["hash"].syncStr().isEmpty()) continue
                 if (key == "stock" && !(row["productUuid"].syncStr().isNotEmpty() && row["locationId"].syncStr().isNotEmpty())) continue
+                if (key == "stockEvents" && !(
+                        row["productUuid"].syncStr().isNotEmpty() &&
+                            row["poolId"].syncStr().isNotEmpty()
+                        )
+                ) {
+                    continue
+                }
                 keep.add(normaliseRow(row, 0L))
             }
             rows.clear()
             rows.addAll(keep)
         }
+        (state["stockEvents"] as? SyncArray)?.let { if (it.isEmpty()) state.remove("stockEvents") }
         return state
     }
 
@@ -188,6 +207,7 @@ object SyncEngine {
         if (state == null) return out
         CATALOG_KEYS.forEach { key -> out.catalogBlock()[key] = syncClone(list(state, key)) ?: syncArray() }
         out["stock"] = syncClone(list(state, "stock"))
+        (state["stockEvents"] as? SyncArray)?.let { out["stockEvents"] = syncClone(it) }
         out["requests"] = syncClone(list(state, "requests"))
         out["images"] = syncClone(list(state, "images"))
         out["tombstones"] = syncClone(list(state, "tombstones"))
@@ -480,6 +500,23 @@ object SyncEngine {
             val uuid = op["uuid"].syncStr()
             when (op["op"].syncStr()) {
                 "set", "add" -> {
+                    /* Stock events are append-only and are emitted by every role, including a
+                       branch. Their uuid is the idempotence key: a replayed rev must not subtract
+                       the same sale twice. */
+                    if (kind == "stockEvent") {
+                        val rows = state.syncRows("stockEvents")
+                        if (uuid.isEmpty() || find(rows, "stockEvents", uuid) != null) return@forEach
+                        val row = normaliseRow(syncClone(op["fields"] ?: syncObject()) as SyncObject, at)
+                        if (row["productUuid"].syncStr().isEmpty() || row["poolId"].syncStr().isEmpty()) {
+                            return@forEach
+                        }
+                        row["uuid"] = uuid
+                        row["seq"] = seq
+                        row["at"] = at
+                        row["dirty"] = 0L
+                        rows.add(row)
+                        return@forEach
+                    }
                     if (kind == "order" || kind == "line") {
                         val key = if (kind == "order") "orders" else "lines"
                         val rows = list(state, key)
@@ -868,6 +905,35 @@ object SyncEngine {
                     )
                 }
             }
+        }
+
+        /* Shared-stock ledger: every dirty event is one insert-if-absent op. The uuid makes a
+           retried push safe; the delta is never re-applied by a replay. */
+        list(state, "stockEvents").forEach { item ->
+            val row = item as? SyncObject ?: return@forEach
+            if (!full && !row["dirty"].syncTruthy()) return@forEach
+            if (row["uuid"].syncStr().isEmpty()) return@forEach
+            push(
+                syncObjectOf(
+                    "op" to "add",
+                    "kind" to "stockEvent",
+                    "uuid" to row["uuid"].syncStr(),
+                    "at" to row["at"].syncNum(),
+                    "fields" to syncObjectOf(
+                        "productUuid" to row["productUuid"].syncStr(),
+                        "poolId" to row["poolId"].syncStr(),
+                        "delta" to row["delta"].syncNum(),
+                        "reason" to row["reason"].syncStr(),
+                        "kind" to row["kind"].syncStr().ifEmpty { StockEventKind.DELTA },
+                        "baseSeq" to row["baseSeq"].syncNum(),
+                        "baseAt" to row["baseAt"].syncNum(),
+                        "deviceId" to row["deviceId"].syncStr(),
+                        "sourceUuid" to row["sourceUuid"].syncStr(),
+                        "at" to row["at"].syncNum(),
+                    ),
+                ),
+                "stock",
+            )
         }
 
         /* Stock: an absolute count, and only ever this location's own (§6.11). */

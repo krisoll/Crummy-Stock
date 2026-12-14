@@ -32,6 +32,8 @@
     <string name="inventory_summary_units">Units</string>
     <string name="inventory_summary_value">Value</string>
     <string name="inventory_quantity">Qty %1$d</string>
+    <string name="inventory_oversold">Oversold</string>
+    <string name="inventory_stocktake_conflicts">%1$d count(s) need a recount</string>
     <string name="inventory_quick_add_one">+1</string>
     <string name="inventory_quick_remove_one">-1</string>
     <string name="inventory_empty_title">No products yet</string>
@@ -602,6 +604,9 @@
     <string name="cart_clear_confirm_body">All items in the cart will be removed.</string>
     <string name="cart_at_max_stock">%1$s: no more stock available</string>
     <string name="cart_insufficient_stock">%1$s: only %3$d available but %2$d requested</string>
+    <string name="cart_oversell_title">Stock looks low</string>
+    <string name="cart_oversell_body">This device thinks %1$s has %2$d, but the cart asks for %3$d. Another device may have stock. Sell anyway?</string>
+    <string name="cart_oversell_confirm">Sell anyway</string>
     <string name="cart_product_missing">%1$s is no longer available</string>
     <string name="cart_items_subtotal">Items</string>
     <string name="cart_tax_label">Tax (%1$s%%)</string>
@@ -1028,6 +1033,28 @@
     <!-- Sync (docs/SYNC.md) -->
     <string name="sync_title">Sync</string>
     <string name="sync_status">Status</string>
+    <string name="sync_state_up_to_date">Up to date</string>
+    <string name="sync_state_up_to_date_detail">Nothing here is waiting to sync.</string>
+    <string name="sync_state_pending">Changes waiting</string>
+    <string name="sync_state_pending_detail">Local changes have not been sent to the hub.</string>
+    <string name="sync_state_stale">Check for changes</string>
+    <string name="sync_state_stale_detail">No sync in over 24 hours.</string>
+    <string name="sync_state_syncing">Syncing</string>
+    <string name="sync_state_syncing_detail">Contacting the hub…</string>
+    <string name="sync_state_error">Sync failed</string>
+    <string name="sync_state_error_detail">Try again when the connection is back.</string>
+    <string name="sync_state_never">Never synced</string>
+    <string name="sync_state_never_detail">Press Sync now to connect this device.</string>
+    <string name="sync_state_setup">Finish setup</string>
+    <string name="sync_state_setup_detail">Choose a hub below.</string>
+    <string name="sync_stocktake_conflicts">%1$d stocktake count(s) need a recount.</string>
+    <string name="sync_oversold">%1$d product(s) are oversold.</string>
+    <string name="sync_pool_join_title">Join shared stock</string>
+    <string name="sync_pool_join_body">This device already has its own stock. Add those units to the hub\'s shared pool, or replace them with the hub\'s quantity?</string>
+    <string name="sync_pool_join_add">Add my stock</string>
+    <string name="sync_pool_join_replace">Use hub stock</string>
+    <string name="sync_state_off">Sync off</string>
+    <string name="sync_state_off_detail">Turn on Sync this shop to keep devices together.</string>
     <string name="sync_last_time">Last sync: %1$s</string>
     <string name="sync_never">never</string>
     <string name="sync_position">Hub position %1$d</string>
@@ -1049,8 +1076,8 @@
     <string name="sync_folder_choose">Choose folder</string>
     <string name="sync_this_shop">This shop</string>
     <string name="sync_role">Role</string>
-    <string name="sync_role_main">Main inventory</string>
-    <string name="sync_role_sub">Branch</string>
+    <string name="sync_role_main">Main device (owns the catalog)</string>
+    <string name="sync_role_sub">Branch device (shared stock)</string>
     <string name="sync_role_hint">The main inventory owns products, prices, categories, promos and photos. A branch owns its stock and sales; its catalogue edits reach main as requests. The first device to sync an empty hub becomes the main inventory; an existing hub keeps its main location, so a joining device becomes a branch.</string>
     <string name="sync_location_name">Location name</string>
     <string name="sync_device_name">This device</string>
@@ -1059,7 +1086,7 @@
     <string name="sync_photos_hint">Photos travel by content hash, so the same picture is stored once and never uploaded twice.</string>
     <string name="sync_check_on_open">Ask to sync when the app opens</string>
     <string name="sync_save">Save settings</string>
-    <string name="sync_locations">Locations</string>
+    <string name="sync_locations">Devices</string>
     <string name="sync_requests">Waiting for main</string>
     <string name="sync_requests_hint">A branch never rewrites the catalogue. These are its proposals; applying one writes it with main\'s own revision number.</string>
     <string name="sync_receive">Receive</string>

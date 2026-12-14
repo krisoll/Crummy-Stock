@@ -86,6 +86,7 @@ import com.example.stockapplication.data.SaleOrder
 import com.example.stockapplication.data.formatCents
 import com.example.stockapplication.ui.components.SaleLottieAnimation
 import com.example.stockapplication.ui.components.SaleThumbsUp
+import com.example.stockapplication.ui.viewmodel.OversellPrompt
 import com.example.stockapplication.ui.components.ScanResult
 import com.example.stockapplication.ui.components.ScanResultBanner
 import com.example.stockapplication.ui.components.ScannerDialog
@@ -139,6 +140,10 @@ fun SalesCartScreen(
     onPaymentMethodChange: (PaymentMethod) -> Unit,
     onNoteChange: (String) -> Unit,
     onCheckout: () -> Unit,
+    /** Non-null when the cart only fails because this device's cached count looks too low. */
+    oversellPrompt: OversellPrompt? = null,
+    onConfirmOversell: () -> Unit = {},
+    onDismissOversell: () -> Unit = {},
     onDismissReceipt: () -> Unit,
     modifier: Modifier = Modifier,
     /** Drives the scanner's beep, popup and debounce window. */
@@ -468,6 +473,33 @@ fun SalesCartScreen(
             // asynchronously and arrives through `state.lastScan`.
             banner = {
                 ScanResultBanner(result = state.lastScan, remembered = rememberedScan)
+            },
+        )
+    }
+
+    oversellPrompt?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = onDismissOversell,
+            title = { Text(stringResource(R.string.cart_oversell_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.cart_oversell_body,
+                        prompt.productName,
+                        prompt.available,
+                        prompt.requested,
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = onConfirmOversell) {
+                    Text(stringResource(R.string.cart_oversell_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissOversell) {
+                    Text(stringResource(R.string.action_cancel))
+                }
             },
         )
     }

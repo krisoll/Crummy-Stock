@@ -119,6 +119,8 @@ data class DatabaseSnapshot(
     val syncRequests: List<SyncRequest> = emptyList(),
     /** The shop's locations as the hub knows them, mirrored from `hub.json` (§4.1). */
     val syncLocations: List<SyncLocation> = emptyList(),
+    /** The shared-stock movement ledger; the quantities in [products] are its materialized view. */
+    val stockEvents: List<StockEvent> = emptyList(),
     val exportedAt: Long = System.currentTimeMillis(),
 )
 
@@ -179,6 +181,7 @@ fun DatabaseSnapshot.toJson(includeSettings: Boolean = true): String {
     writer.field("locationStock", locationStock.size)
     writer.field("syncRequests", syncRequests.size)
     writer.field("syncLocations", syncLocations.size)
+    writer.field("stockEvents", stockEvents.size)
     writer.endObject()
 
     writer.name("categories").beginArray()
@@ -414,6 +417,26 @@ fun DatabaseSnapshot.toJson(includeSettings: Boolean = true): String {
         writer.field("at", tombstone.at)
         writer.field("seq", tombstone.seq)
         writer.field("reason", tombstone.reason)
+        writer.endObject()
+    }
+    writer.endArray()
+
+    writer.name("stockEvents").beginArray()
+    stockEvents.sortedWith(compareBy({ it.at }, { it.uuid })).forEach { event ->
+        writer.beginObject()
+        writer.field("uuid", event.uuid)
+        writer.field("productUuid", event.productUuid)
+        writer.field("poolId", event.poolId)
+        writer.field("delta", event.delta)
+        writer.field("reason", event.reason)
+        writer.field("kind", event.kind)
+        writer.field("baseSeq", event.baseSeq)
+        writer.field("baseAt", event.baseAt)
+        writer.field("deviceId", event.deviceId)
+        writer.field("sourceUuid", event.sourceUuid)
+        writer.field("at", event.at)
+        writer.field("seq", event.seq)
+        writer.field("conflicted", event.conflicted)
         writer.endObject()
     }
     writer.endArray()

@@ -19,6 +19,8 @@ import com.example.stockapplication.data.Provider
 import com.example.stockapplication.data.Sale
 import com.example.stockapplication.data.SaleOrder
 import com.example.stockapplication.data.StockDao
+import com.example.stockapplication.data.StockEvent
+import com.example.stockapplication.data.StockEventKind
 import com.example.stockapplication.data.SyncIds
 import com.example.stockapplication.data.SyncImage
 import com.example.stockapplication.data.SyncRequest
@@ -298,6 +300,28 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
                     "locationId" to row.locationId,
                     "resolved" to row.resolved.toLong(),
                     "dirty" to row.dirty.toLong(),
+                )
+            )
+        }
+        /* The shared stock ledger. Every event travels, clean or dirty; the collector decides
+           which dirty ones go into a rev, and the uuid is what makes a replay safe. */
+        dao.snapshotStockEvents().forEach { row ->
+            state.syncRows("stockEvents").add(
+                syncObjectOf(
+                    "uuid" to row.uuid,
+                    "productUuid" to row.productUuid,
+                    "poolId" to row.poolId,
+                    "delta" to row.delta.toLong(),
+                    "reason" to row.reason,
+                    "kind" to row.kind,
+                    "baseSeq" to row.baseSeq,
+                    "baseAt" to row.baseAt,
+                    "deviceId" to row.deviceId,
+                    "sourceUuid" to row.sourceUuid,
+                    "at" to row.at,
+                    "seq" to row.seq,
+                    "dirty" to row.dirty.toLong(),
+                    "conflicted" to row.conflicted.toLong(),
                 )
             )
         }
@@ -1109,6 +1133,65 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
         }
     }
 
+    /**
+     * Persists incoming stock events and rebuilds the affected product quantities.
+     *
+     * Rebuilding from the ledger (rather than adding only the new deltas) makes this idempotent:
+     * an event already in the table contributes exactly once, whether it arrived in this merge or
+     * a previous one. Products with no events keep their existing count, which is what lets a v13
+     * database open before its one-time opening balance is written.
+     */
+    private suspend fun applyStockEvents(rows: List<SyncObject>) {
+        if (rows.isEmpty()) return
+        val stored = dao.snapshotStockEvents().associateBy { it.uuid }
+        val incoming = ArrayList<StockEvent>()
+        rows.forEach { row ->
+            val uuid = row["uuid"].syncStr()
+            if (uuid.isEmpty()) return@forEach
+            val event = StockEvent(
+                uuid = uuid,
+                productUuid = row["productUuid"].syncStr(),
+                poolId = row["poolId"].syncStr(),
+                delta = row["delta"].syncNum().toInt(),
+                reason = row["reason"].syncStr(),
+                kind = row["kind"].syncStr().ifEmpty { StockEventKind.DELTA },
+                baseSeq = row["baseSeq"].syncNum(),
+                baseAt = row["baseAt"].syncNum(),
+                deviceId = row["deviceId"].syncStr(),
+                sourceUuid = row["sourceUuid"].syncStr(),
+                at = row["at"].syncNum(),
+                seq = row["seq"].syncNum(),
+                dirty = row["dirty"].syncNum().toInt(),
+                conflicted = row["conflicted"].syncNum().toInt(),
+            )
+            if (event.productUuid.isEmpty() || event.poolId.isEmpty()) return@forEach
+            val current = stored[uuid]
+            if (current == null) {
+                incoming += event
+            } else if (event.conflicted != 0 && current.conflicted == 0) {
+                dao.setStockEventConflicted(uuid, 1)
+            }
+        }
+        if (incoming.isNotEmpty()) dao.upsertStockEvents(incoming)
+
+        val products = dao.snapshotProducts().associateBy { it.uuid }
+        dao.snapshotStockEvents()
+            .groupBy { it.productUuid }
+            .forEach { (productUuid, events) ->
+                val product = products[productUuid] ?: return@forEach
+                val ledger = StockLedger.materialize(0, events)
+                ledger.conflicts.forEach { dao.setStockEventConflicted(it.uuid, 1) }
+                dao.updateProductRecord(
+                    product.copy(
+                        quantity = ledger.quantity,
+                        stockAt = maxOf(product.stockAt, events.maxOfOrNull { it.at } ?: 0L),
+                        stockSeq = maxOf(product.stockSeq, events.maxOfOrNull { it.seq } ?: 0L),
+                        stockDirty = 0,
+                    )
+                )
+            }
+    }
+
     private suspend fun applyImages(state: SyncObject) {
         dao.clearAllSyncImages()
         dao.upsertSyncImages(SyncEngine.list(state, "images").objects().mapNotNull { raw ->
@@ -1213,6 +1296,7 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
         applySales(lines, productIdByUuid, orderByUuid)
         applyRequestsAndTombstones(state)
         applyStock(state, me, productIdByUuid, productUuidByUuid)
+        applyStockEvents(SyncEngine.list(state, "stockEvents").objects())
         applyImages(state)
     }
 

@@ -72,6 +72,8 @@ import com.example.stockapplication.data.MaxScanDelayMillis
 import com.example.stockapplication.data.MinProductChangeDelayMillis
 import com.example.stockapplication.data.MinScanDelayMillis
 import com.example.stockapplication.data.localizedExportFolderLabel
+import com.example.stockapplication.data.sync.SyncStatus
+import com.example.stockapplication.ui.components.SyncStatusChip
 import com.example.stockapplication.ui.screens.personalize.appSliderColors
 import kotlin.math.roundToInt
 
@@ -124,6 +126,8 @@ fun SettingsScreen(
     onOpenTransfer: () -> Unit = {},
     /** Opens the multi-device sync panel. */
     onOpenSync: () -> Unit = {},
+    /** The current sync health, shown as a compact colour-coded chip. */
+    syncStatus: SyncStatus? = null,
     /** Whether the app asks GitHub for a newer release at most once a day. */
     autoUpdateCheck: Boolean = true,
     onAutoUpdateCheckChange: (Boolean) -> Unit = {},
@@ -588,6 +592,9 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (syncStatus != null) {
+                SyncStatusChip(status = syncStatus)
+            }
             OutlinedButton(
                 onClick = onOpenSync,
                 enabled = !isExporting,

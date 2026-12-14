@@ -26,6 +26,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.stockapplication.R
@@ -180,11 +182,14 @@ private fun CurrencyStep(
     )
     Card {
         Currency.entries.forEach { option ->
+            val name = stringResource(option.labelRes)
             ChoiceRow(
                 selected = current == option,
-                // The symbol is what the user is choosing and what appears on every receipt;
-                // `.trim()` because `CHF ` carries a trailing space for the amount prefix.
-                label = "${option.symbol.trim()}  ${stringResource(option.labelRes)}",
+                // Only the symbol is visible: several currencies use "$", so a name would imply
+                // a precision the app does not have. The spoken name stays available to screen
+                // readers, where a bare "€" is not useful read aloud.
+                label = option.symbol.trim(),
+                contentDescription = name,
                 onClick = { onCurrencyChange(option) },
             )
         }
@@ -316,6 +321,7 @@ private fun ChoiceRow(
     selected: Boolean,
     label: String,
     onClick: () -> Unit,
+    contentDescription: String? = null,
 ) {
     Row(
         modifier = Modifier
@@ -327,6 +333,14 @@ private fun ChoiceRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         RadioButton(selected = selected, onClick = onClick)
-        Text(label, style = MaterialTheme.typography.bodyLarge)
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = if (contentDescription != null) {
+                Modifier.semantics { this.contentDescription = contentDescription }
+            } else {
+                Modifier
+            },
+        )
     }
 }

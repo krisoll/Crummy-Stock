@@ -3,6 +3,7 @@ package com.example.stockapplication
 import android.app.Application
 import com.example.stockapplication.data.SettingsRepository
 import com.example.stockapplication.data.StockDatabase
+import com.example.stockapplication.data.StockPool
 import com.example.stockapplication.data.StockRepository
 import com.example.stockapplication.data.SuppliesRepository
 import com.example.stockapplication.data.update.ChangelogManager
@@ -17,6 +18,13 @@ import kotlinx.coroutines.launch
  * once the graph grows.
  */
 class StockApplication : Application() {
+
+    override fun onCreate() {
+        super.onCreate()
+        /* The pool id has to exist before the first stock event can be written, including events
+           created before the sync manager is opened for the first time. */
+        StockPool.initialize(this)
+    }
 
     /**
      * Lives as long as the process, so work that must finish even if the first screen is destroyed
@@ -33,7 +41,11 @@ class StockApplication : Application() {
      */
     val repository: StockRepository by lazy {
         StockRepository(StockDatabase.get(this).stockDao()).also { repository ->
-            appScope.launch { repository.assignMissingUuids(System.currentTimeMillis()) }
+            appScope.launch {
+                val now = System.currentTimeMillis()
+                repository.assignMissingUuids(now)
+                repository.ensureOpeningStockEvents(now)
+            }
         }
     }
 

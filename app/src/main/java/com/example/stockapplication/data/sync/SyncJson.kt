@@ -46,6 +46,10 @@ internal fun syncObjectOrNull(value: Any?): SyncObject? = value as? SyncObject
 
 internal fun syncArrayOrNull(value: Any?): SyncArray? = value as? SyncArray
 
+/** Reads an array member without adding an empty key to the state. */
+internal fun SyncObject.syncRowsOrEmpty(key: String): SyncArray =
+    (this[key] as? List<*>) as? SyncArray ?: syncArray()
+
 /** Reads (and creates) an array member of an object, as the engine's `syncList` does. */
 internal fun SyncObject.syncRows(key: String): SyncArray {
     val existing = this[key]

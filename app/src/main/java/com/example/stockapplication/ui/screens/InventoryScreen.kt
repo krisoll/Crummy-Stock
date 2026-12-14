@@ -72,8 +72,10 @@ import com.example.stockapplication.data.ProductGroup
 import com.example.stockapplication.data.Promo
 import com.example.stockapplication.data.Tag
 import com.example.stockapplication.data.formatCents
+import com.example.stockapplication.data.sync.SyncStatus
 import com.example.stockapplication.ui.components.ProductThumbnail
 import com.example.stockapplication.data.InventoryViewMode
+import com.example.stockapplication.ui.components.SyncStatusChip
 import com.example.stockapplication.ui.components.rememberRevealModifier
 import com.example.stockapplication.ui.theme.AppMotion
 import com.example.stockapplication.ui.viewmodel.InventoryFilter
@@ -100,6 +102,11 @@ fun InventoryScreen(
     state: InventoryUiState,
     selectedTab: InventoryTab,
     promos: List<Promo>,
+    /** Compact sync health shown above the list; tapping it opens the Sync panel. */
+    syncStatus: SyncStatus,
+    onOpenSync: () -> Unit,
+    /** Stocktakes that arrived against a newer revision and need a recount. */
+    conflictedStockCount: Int = 0,
     onTabChange: (InventoryTab) -> Unit,
     onQueryChange: (String) -> Unit,
     onFilterChange: (InventoryFilter) -> Unit,
@@ -221,6 +228,24 @@ fun InventoryScreen(
                         }
                     )
                 }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (conflictedStockCount > 0) {
+                    Text(
+                        stringResource(R.string.inventory_stocktake_conflicts, conflictedStockCount),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                SyncStatusChip(status = syncStatus, onClick = onOpenSync)
             }
 
             when (selectedTab) {
@@ -700,6 +725,19 @@ internal fun ProductRow(
                             else -> MaterialTheme.colorScheme.onSurface
                         }
                     )
+                    if (product.quantity < 0) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                        ) {
+                            Text(
+                                stringResource(R.string.inventory_oversold),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                     Text("·", style = MaterialTheme.typography.bodyMedium, lineHeight = 16.sp)
                     Text(
                         formatCents(product.priceCents),

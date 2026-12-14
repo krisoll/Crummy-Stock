@@ -310,7 +310,8 @@ class StockRepository(private val dao: StockDao) {
      *
      * Totals are computed here from the current tax/card-fee settings rather than taken from the
      * caller, so the figures written to the ledger can't disagree with the configured rates.
-     * Lines that would oversell are rejected before any stock moves — see [StockDao.completeOrder].
+     * Lines that would oversell are rejected before any stock moves unless the caller has already
+     * shown the shared-stock warning and passed `allowNegative = true` - see [StockDao.completeOrder].
      *
      * @param note optional cashier memo stored on the order; trimmed, and blank means none.
      * @param promoDiscountCents promo saving decided by [PromoEngine] before the call. Passed in
@@ -327,6 +328,7 @@ class StockRepository(private val dao: StockDao) {
         note: String = "",
         promoDiscountCents: Long = 0L,
         promoName: String = "",
+        allowNegative: Boolean = false,
     ): CheckoutResult {
         if (lines.isEmpty()) return CheckoutResult.EmptyCart
 
@@ -375,7 +377,7 @@ class StockRepository(private val dao: StockDao) {
             note = note.trim().take(MaxOrderNoteLength),
         )
 
-        return when (val result = dao.completeOrder(order, sales)) {
+        return when (val result = dao.completeOrder(order, sales, allowNegative = allowNegative)) {
             is OrderResult.Success -> CheckoutResult.Success(result.order)
             is OrderResult.InsufficientStock -> CheckoutResult.InsufficientStock(
                 productName = result.product.name,
@@ -475,6 +477,11 @@ class StockRepository(private val dao: StockDao) {
     suspend fun assignMissingUuids(now: Long) {
         if (dao.countRowsMissingUuid() == 0) return
         dao.assignMissingUuids(now)
+    }
+
+    /** Seeds the v14 shared-stock ledger for products that predate stock events. */
+    suspend fun ensureOpeningStockEvents(now: Long = System.currentTimeMillis()) {
+        dao.ensureOpeningStockEvents(now)
     }
 
     private val orderCounter = AtomicLong(0L)

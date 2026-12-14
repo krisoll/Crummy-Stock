@@ -28,6 +28,8 @@
     <string name="inventory_summary_units">Unidades</string>
     <string name="inventory_summary_value">Valor</string>
     <string name="inventory_quantity">Cant. %1$d</string>
+    <string name="inventory_oversold">Sobrevendido</string>
+    <string name="inventory_stocktake_conflicts">%1$d recuento(s) necesitan revisión</string>
     <string name="inventory_quick_add_one">+1</string>
     <string name="inventory_quick_remove_one">-1</string>
     <string name="inventory_empty_title">Todavía no hay productos</string>
@@ -600,6 +602,9 @@
     <string name="cart_clear_confirm_body">Se quitarán todos los artículos del carrito.</string>
     <string name="cart_at_max_stock">%1$s: no queda más existencias</string>
     <string name="cart_insufficient_stock">%1$s: solo hay %3$d disponibles pero se pidieron %2$d</string>
+    <string name="cart_oversell_title">Parece que falta stock</string>
+    <string name="cart_oversell_body">Este dispositivo cree que %1$s tiene %2$d, pero el carrito pide %3$d. Puede que otro dispositivo tenga stock. ¿Vender igualmente?</string>
+    <string name="cart_oversell_confirm">Vender igualmente</string>
     <string name="cart_product_missing">%1$s ya no está disponible</string>
     <string name="cart_items_subtotal">Artículos</string>
     <string name="cart_tax_label">Impuesto (%1$s %%)</string>
@@ -1019,6 +1024,28 @@
     <!-- Sincronización (docs/SYNC.md) -->
     <string name="sync_title">Sincronización</string>
     <string name="sync_status">Estado</string>
+    <string name="sync_state_up_to_date">Al día</string>
+    <string name="sync_state_up_to_date_detail">Aquí no hay nada esperando para sincronizarse.</string>
+    <string name="sync_state_pending">Cambios pendientes</string>
+    <string name="sync_state_pending_detail">Hay cambios locales que aún no se han enviado al hub.</string>
+    <string name="sync_state_stale">Buscar cambios</string>
+    <string name="sync_state_stale_detail">Sin sincronizar desde hace más de 24 horas.</string>
+    <string name="sync_state_syncing">Sincronizando</string>
+    <string name="sync_state_syncing_detail">Contactando con el hub…</string>
+    <string name="sync_state_error">Error de sincronización</string>
+    <string name="sync_state_error_detail">Inténtalo de nuevo cuando vuelva la conexión.</string>
+    <string name="sync_state_never">Nunca sincronizado</string>
+    <string name="sync_state_never_detail">Pulsa Sincronizar ahora para conectar este dispositivo.</string>
+    <string name="sync_state_setup">Terminar configuración</string>
+    <string name="sync_state_setup_detail">Elige un hub abajo.</string>
+    <string name="sync_stocktake_conflicts">%1$d recuento(s) necesitan revisión.</string>
+    <string name="sync_oversold">%1$d producto(s) están sobrevendidos.</string>
+    <string name="sync_pool_join_title">Unirse al stock compartido</string>
+    <string name="sync_pool_join_body">Este dispositivo ya tiene su propio stock. ¿Añadir esas unidades al stock compartido del hub o reemplazarlas por la cantidad del hub?</string>
+    <string name="sync_pool_join_add">Añadir mi stock</string>
+    <string name="sync_pool_join_replace">Usar stock del hub</string>
+    <string name="sync_state_off">Sincronización desactivada</string>
+    <string name="sync_state_off_detail">Activa Sincronizar esta tienda para mantener los dispositivos juntos.</string>
     <string name="sync_last_time">Última sincronización: %1$s</string>
     <string name="sync_never">nunca</string>
     <string name="sync_position">Posición del hub %1$d</string>
@@ -1040,8 +1067,8 @@
     <string name="sync_folder_choose">Elegir carpeta</string>
     <string name="sync_this_shop">Esta tienda</string>
     <string name="sync_role">Rol</string>
-    <string name="sync_role_main">Inventario principal</string>
-    <string name="sync_role_sub">Sucursal</string>
+    <string name="sync_role_main">Dispositivo principal (dueño del catálogo)</string>
+    <string name="sync_role_sub">Dispositivo sucursal (stock compartido)</string>
     <string name="sync_role_hint">El inventario principal es dueño de productos, precios, categorías, promociones y fotos. Una sucursal es dueña de su stock y sus ventas; sus cambios de catálogo llegan al principal como solicitudes. El primer dispositivo que sincroniza un hub vacío pasa a ser el inventario principal; un hub existente conserva su local principal, así que un dispositivo que se une queda como sucursal.</string>
     <string name="sync_location_name">Nombre del local</string>
     <string name="sync_device_name">Este dispositivo</string>
@@ -1050,7 +1077,7 @@
     <string name="sync_photos_hint">Las fotos viajan por hash de contenido, así que la misma imagen se guarda una vez y no se sube dos veces.</string>
     <string name="sync_check_on_open">Preguntar al abrir la app</string>
     <string name="sync_save">Guardar ajustes</string>
-    <string name="sync_locations">Locales</string>
+    <string name="sync_locations">Dispositivos</string>
     <string name="sync_requests">Esperando al principal</string>
     <string name="sync_requests_hint">Una sucursal nunca reescribe el catálogo. Estas son sus propuestas; aplicarlas las escribe con el número de revisión del principal.</string>
     <string name="sync_receive">Recibir</string>

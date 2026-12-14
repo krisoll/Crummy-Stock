@@ -112,6 +112,7 @@ object JsonImport {
             locationStock = readLocationStock(data.objArray("locationStock"), notes),
             syncRequests = readSyncRequests(data.objArray("syncRequests"), notes),
             syncLocations = readSyncLocations(data.objArray("syncLocations")),
+            stockEvents = readStockEvents(data.objArray("stockEvents"), notes),
         )
     }
 
@@ -544,6 +545,36 @@ object JsonImport {
             locationId = row.string("locationId").orEmpty(),
             note = row.string("note").orEmpty(),
             resolved = if ((row.int("resolved") ?: 0) != 0) 1 else 0,
+        )
+    }
+
+    /** Reads the shared-stock ledger. A missing array means a file written before it existed. */
+    private fun readStockEvents(
+        rows: List<Map<String, Any?>>,
+        notes: Notes,
+    ): List<StockEvent> = rows.mapIndexedNotNull { index, row ->
+        val uuid = row.string("uuid")?.trim().orEmpty()
+        val productUuid = row.string("productUuid")?.trim().orEmpty()
+        val poolId = row.string("poolId")?.trim().orEmpty()
+        if (uuid.isEmpty() || productUuid.isEmpty() || poolId.isEmpty()) {
+            notes.skip("stockEvent #$index", "missing uuid, productUuid or poolId")
+            return@mapIndexedNotNull null
+        }
+        StockEvent(
+            uuid = uuid,
+            productUuid = productUuid,
+            poolId = poolId,
+            delta = row.long("delta")?.toInt() ?: 0,
+            reason = row.string("reason")?.trim().orEmpty(),
+            kind = row.string("kind")?.trim().orEmpty().ifEmpty { StockEventKind.DELTA },
+            baseSeq = row.long("baseSeq") ?: 0L,
+            baseAt = row.long("baseAt") ?: 0L,
+            deviceId = row.string("deviceId").orEmpty(),
+            sourceUuid = row.string("sourceUuid").orEmpty(),
+            at = row.long("at") ?: 0L,
+            seq = row.long("seq") ?: 0L,
+            dirty = 1,
+            conflicted = (row.long("conflicted") ?: 0L).toInt().coerceIn(0, 1),
         )
     }
 
@@ -1081,6 +1112,8 @@ data class BackupContents(
     val syncRequests: List<SyncRequest> = emptyList(),
     /** The hub's location registry, mirrored for display. */
     val syncLocations: List<SyncLocation> = emptyList(),
+    /** The shared-stock ledger, or empty on a file that predates it. */
+    val stockEvents: List<StockEvent> = emptyList(),
 ) {
     val isEmpty: Boolean
         get() = categories.isEmpty() &&

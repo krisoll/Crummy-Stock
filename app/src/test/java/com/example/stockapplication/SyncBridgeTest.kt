@@ -148,6 +148,83 @@ class SyncBridgeTest {
     }
 
     @Test
+    fun `applyState rebuilds quantity from stock events exactly once`() = runBlocking {
+        val productId = dao.insertProductRecord(
+            Product(
+                barcode = "B1", name = "Pool product", quantity = 0,
+                uuid = "prod-pool", dirty = 0, stockDirty = 0,
+            )
+        )
+        val state = SyncEngine.emptyState()
+        SyncEngine.list(state, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-pool", "at" to 10L, "dirty" to 0L,
+                "name" to "Pool product", "barcode" to "B1", "priceCents" to 100L,
+                "categoryUuid" to "", "imageHash" to "",
+            )
+        )
+        state["stockEvents"] = syncArray()
+        val events = SyncEngine.list(state, "stockEvents")
+        events.add(
+            syncObjectOf(
+                "uuid" to "evt-opening", "productUuid" to "prod-pool", "poolId" to "pool-1",
+                "delta" to 5L, "kind" to "delta", "at" to 1L, "seq" to 1L,
+                "dirty" to 0L, "conflicted" to 0L,
+            )
+        )
+        events.add(
+            syncObjectOf(
+                "uuid" to "evt-sale", "productUuid" to "prod-pool", "poolId" to "pool-1",
+                "delta" to -1L, "kind" to "delta", "at" to 2L, "seq" to 2L,
+                "dirty" to 0L, "conflicted" to 0L,
+            )
+        )
+
+        db.withTransaction { bridge.applyState(state, config) }
+
+        assertEquals(4, dao.findById(productId)!!.quantity)
+        assertEquals(2, dao.snapshotStockEvents().size)
+
+        db.withTransaction { bridge.applyState(state, config) }
+
+        assertEquals(4, dao.findById(productId)!!.quantity)
+        assertEquals(2, dao.snapshotStockEvents().size)
+    }
+
+    @Test
+    fun `a new device starts with the shared quantity from events`() = runBlocking {
+        val state = SyncEngine.emptyState()
+        SyncEngine.list(state, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-hub", "at" to 10L, "dirty" to 0L,
+                "name" to "Hub product", "barcode" to "B1", "priceCents" to 100L,
+                "categoryUuid" to "", "imageHash" to "",
+            )
+        )
+        state["stockEvents"] = syncArray()
+        val events = SyncEngine.list(state, "stockEvents")
+        events.add(
+            syncObjectOf(
+                "uuid" to "evt-opening", "productUuid" to "prod-hub", "poolId" to "pool-1",
+                "delta" to 5L, "kind" to "delta", "at" to 1L, "seq" to 1L,
+                "dirty" to 0L, "conflicted" to 0L,
+            )
+        )
+        events.add(
+            syncObjectOf(
+                "uuid" to "evt-sale", "productUuid" to "prod-hub", "poolId" to "pool-1",
+                "delta" to -1L, "kind" to "delta", "at" to 2L, "seq" to 2L,
+                "dirty" to 0L, "conflicted" to 0L,
+            )
+        )
+
+        db.withTransaction { bridge.applyState(state, config) }
+
+        assertEquals(4, dao.snapshotProducts().single { it.uuid == "prod-hub" }.quantity)
+        assertEquals(2, dao.snapshotStockEvents().size)
+    }
+
+    @Test
     fun `stock can be queued as a transfer without touching the catalogue flag`() = runBlocking {
         val productId = dao.insertProductRecord(
             Product(

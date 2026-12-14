@@ -5,6 +5,10 @@ import androidx.room.withTransaction
 import com.example.stockapplication.data.ProductImages
 import com.example.stockapplication.data.StockDao
 import com.example.stockapplication.data.StockDatabase
+import com.example.stockapplication.data.StockEvent
+import com.example.stockapplication.data.StockEventKind
+import com.example.stockapplication.data.StockPool
+import com.example.stockapplication.data.SyncIds
 import com.example.stockapplication.data.SyncImage
 import com.example.stockapplication.data.SyncLocation
 import com.example.stockapplication.data.SyncRequest
@@ -64,6 +68,8 @@ internal class SyncRunner(
         val photos: Int,
         val conflicts: List<SyncConflict>,
         val seq: Long,
+        /** Set when this pull converted a v2 per-location hub into the shared pool. */
+        val migratedPoolId: String? = null,
     )
 
     suspend fun run(mode: SyncMode): SyncReport {
@@ -163,7 +169,7 @@ internal class SyncRunner(
             "nowMs" to now,
             "appVersion" to "android",
         )
-        val local = bridge.localState(config)
+        val localBefore = bridge.localState(config)
         val base = baseStore.load()
         /* The replay base. A hub snapshot is authoritative when this device is behind compaction;
            otherwise the stored base is the hub as this device last saw it. With no base yet, clean
@@ -171,12 +177,18 @@ internal class SyncRunner(
            never a wrong one. Passing a bare `null` here would make "already up to date" look like
            an empty hub. */
         val baseSnapshot = snapshot
-            ?: (base?.let { stateAt(it, floor) } ?: cleanState(local, floor))
+            ?: (base?.let { stateAt(it, floor) } ?: cleanState(localBefore, floor))
         /* What the hub believes without this device's unpushed work: the base mirror plus the
            pulled revs. A push diffs against it. */
         val hubOnly = SyncEngine.merge(
             SyncEngine.MergeInput(local = null, hub = hub, snapshot = baseSnapshot, revs = revs, ctx = ctx)
         ).state
+        /* A v2 hub has no stock pool. Main is the only device allowed to converge it: it sums the
+           hub's per-location counts once, replaces its own opening/opening+sales history with that
+           one baseline, and the push below stamps the hub as v3. */
+        val migratedPoolId = migratePerLocationHub(hub, hubOnly, localBefore, now)
+        val seededStock = seedLocalStock(hub, hubOnly, localBefore, now)
+        val local = if (migratedPoolId == null && !seededStock) localBefore else bridge.localState(config)
         val merged = SyncEngine.merge(
             SyncEngine.MergeInput(
                 local = local,
@@ -214,7 +226,76 @@ internal class SyncRunner(
                 reason = row["reason"].syncStr(),
             )
         }
-        return Pulled(hub, hubOnly, merged.state, revs.size, photos, conflicts, merged.lastAppliedSeq)
+        return Pulled(
+            hub = hub,
+            hubOnly = hubOnly,
+            mergedState = merged.state,
+            revs = revs.size,
+            photos = photos,
+            conflicts = conflicts,
+            seq = merged.lastAppliedSeq,
+            migratedPoolId = migratedPoolId,
+        )
+    }
+
+    /**
+     * Converts a v2 per-location hub into one shared pool, once, on Main.
+     *
+     * The sum is built from the hub's location rows, except for Main's own location: that row is
+     * replaced by the phone's live quantity so an unsynced sale on Main is not lost during the
+     * migration. Returns the new pool id, or null when this is already a shared hub or this device
+     * is not Main.
+     */
+    private suspend fun migratePerLocationHub(
+        hub: SyncObject,
+        hubOnly: SyncObject,
+        localBefore: SyncObject,
+        now: Long,
+    ): String? {
+        if (config.role != SyncRoleMain) return null
+        if (hub["stockPoolId"].syncStr().isNotEmpty()) return null
+        val poolId = SharedStockMigration.poolIdFor(hub["hubId"].syncStr())
+        val sums = SharedStockMigration.openingBalances(hubOnly, localBefore, config.locationId)
+        dao.replaceStockEventsWithOpeningBalances(sums, poolId, now)
+        StockPool.adopt(context, poolId)
+        return poolId
+    }
+
+    /**
+     * Gives a device its first ledger when it meets a hub that already has a shared pool.
+     *
+     * Main's opening sum used this device's last published row, so the device starts from that
+     * count and only the difference to its live (possibly unsynced) count is recorded. Without it
+     * the first shared pull would overwrite an unsynced sale back to the hub's older figure.
+     */
+    private suspend fun seedLocalStock(
+        hub: SyncObject,
+        hubOnly: SyncObject,
+        localBefore: SyncObject,
+        now: Long,
+    ): Boolean {
+        val poolId = hub["stockPoolId"].syncStr()
+        if (poolId.isEmpty()) return false
+        if (dao.snapshotStockEvents().isNotEmpty()) return false
+        val deltas = SharedStockMigration.branchAdjustments(hubOnly, localBefore, config.locationId)
+        if (deltas.isEmpty()) return false
+        dao.upsertStockEvents(
+            deltas.map { (productUuid, delta) ->
+                StockEvent(
+                    uuid = SyncIds.recordUuid(),
+                    productUuid = productUuid,
+                    poolId = poolId,
+                    delta = delta,
+                    reason = "migration",
+                    kind = StockEventKind.DELTA,
+                    deviceId = config.deviceId,
+                    at = now,
+                    dirty = 1,
+                )
+            }
+        )
+        StockPool.adopt(context, poolId)
+        return true
     }
 
     private suspend fun readHub(session: SyncSession): SyncObject? {
@@ -225,7 +306,7 @@ internal class SyncRunner(
         if (hub["format"].syncStr() != SyncEngine.FMT_HUB) {
             throw IllegalStateException("That folder or repository is not a Crummy Stock hub.")
         }
-        if (hub["version"].syncNum() > SyncEngine.VERSION) {
+        if (hub["version"].syncNum() > SyncEngine.HUB_VERSION) {
             throw IllegalStateException("The hub was written by a newer version of the app. Update this app before syncing.")
         }
         if (config.hubId.isNotEmpty() && hub["hubId"].syncStr() != config.hubId) {
@@ -235,13 +316,35 @@ internal class SyncRunner(
     }
 
     /** Main is whoever `hub.json` says owns the catalogue; the role follows the hub, not the phone. */
-    private fun adopt(hub: SyncObject) {
+    private suspend fun adopt(hub: SyncObject) {
         val mainLocation = hub["mainLocation"].syncStr()
         if (mainLocation.isNotEmpty()) {
             val role = if (mainLocation == config.locationId) SyncRoleMain else SyncRoleSub
             if (config.role != role) config = config.copy(role = role)
         }
         if (hub["hubId"].syncStr().isNotEmpty()) config = config.copy(hubId = hub["hubId"].syncStr())
+        /* A device with no ledger of its own is a fresh till: it belongs to the hub's pool from
+           now on. A device that already has events keeps its own pool until the join prompt has
+           decided whether those units are added to the hub or replaced by it. */
+        val hubPool = hub["stockPoolId"].syncStr()
+        if (hubPool.isNotEmpty()) {
+            val events = dao.snapshotStockEvents()
+            when {
+                events.isEmpty() -> if (StockPool.id != hubPool) StockPool.adopt(context, hubPool)
+                events.all { it.poolId == hubPool } -> {
+                    if (StockPool.id != hubPool) StockPool.adopt(context, hubPool)
+                }
+                else -> {
+                    /* Replacing or adding local counts is a user decision (docs/SYNC.md join flow).
+                       A backup restored on a synced phone lands here too: its events belong to the
+                       pool they were exported from, not necessarily this hub. */
+                    throw SharedPoolJoinRequiredException(
+                        hubPoolId = hubPool,
+                        localEventCount = events.size,
+                    )
+                }
+            }
+        }
     }
 
     private fun checkRev(rev: SyncObject, entry: SyncObject, previous: Long) {
@@ -389,11 +492,25 @@ internal class SyncRunner(
                     lastSyncAt = now,
                     hubId = hub["hubId"].syncStr(),
                 )
+            } else if (pulled.migratedPoolId != null) {
+                /* An empty v2 shop has no stock rows to seed, but the hub still has to carry the
+                   shared-pool marker so the next device joins the same model. */
+                val next = syncClone(hub) as SyncObject
+                next["version"] = SyncEngine.HUB_VERSION.toLong()
+                next["stockPoolId"] = pulled.migratedPoolId
+                next["updatedAt"] = now
+                next["updatedBy"] = config.deviceId
+                session.commit(emptyList(), syncStableStringify(next), "Migrate sync hub")
+                config = config.copy(lastSeq = next["seq"].syncNum(), lastSyncAt = now)
             }
             return 0 to ""
         }
 
         val next = hubAdvance(hub, rev, now)
+        pulled.migratedPoolId?.let { poolId ->
+            next["version"] = SyncEngine.HUB_VERSION.toLong()
+            next["stockPoolId"] = poolId
+        }
         val files = ArrayList<SyncFile>()
         if (config.photos) {
             SyncEngine.list(local, "images").forEach { raw ->
@@ -452,7 +569,7 @@ internal class SyncRunner(
         val hubId = "hub-" + java.util.UUID.randomUUID().toString().replace("-", "").take(8)
         return syncObjectOf(
             "format" to SyncEngine.FMT_HUB,
-            "version" to SyncEngine.VERSION.toLong(),
+            "version" to SyncEngine.HUB_VERSION.toLong(),
             "hubId" to hubId,
             "createdAt" to now,
             "updatedAt" to now,
@@ -463,6 +580,7 @@ internal class SyncRunner(
             "snapshotPath" to "",
             "catalogOwner" to config.deviceId,
             "mainLocation" to config.locationId,
+            "stockPoolId" to StockPool.id,
             "locations" to syncArray().apply { add(locationRow(null, now)) },
             "devices" to syncArray().apply { add(deviceRow(now, 0L)) },
             "revs" to syncArray(),
@@ -531,7 +649,7 @@ internal class SyncRunner(
     private fun snapshotFile(state: SyncObject, hub: SyncObject, now: Long): SyncObject {
         val out = syncObjectOf(
             "format" to SyncEngine.FMT_SNAPSHOT,
-            "version" to SyncEngine.VERSION.toLong(),
+            "version" to (hub["version"].syncNum().takeIf { it > 0L } ?: SyncEngine.VERSION.toLong()),
             "hubId" to hub["hubId"],
             "seq" to hub["seq"].syncNum(),
             "at" to now,
@@ -564,6 +682,9 @@ internal class SyncRunner(
             return clean
         }
         out["stock"] = cleanList("stock")
+        if (SyncEngine.list(state, "stockEvents").isNotEmpty()) {
+            out["stockEvents"] = cleanList("stockEvents")
+        }
         out["requests"] = cleanList("requests")
         out["images"] = cleanList("images")
         out["tombstones"] = cleanList("tombstones")
@@ -704,6 +825,7 @@ internal class SyncRunner(
                     when {
                         kind == "order" -> if (uuid.isNotEmpty()) dao.clearSaleOrdersDirty(listOf(uuid))
                         kind == "line" -> if (uuid.isNotEmpty()) dao.clearSalesDirty(listOf(uuid))
+                        kind == "stockEvent" -> if (uuid.isNotEmpty()) dao.clearStockEventsDirty(listOf(uuid), seq)
                         else -> tableOf[kind]?.let { table ->
                             if (uuid.isNotEmpty()) dao.clearDirty(table, listOf(uuid))
                         }

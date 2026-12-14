@@ -83,6 +83,7 @@ import com.example.stockapplication.data.transfer.BackupServer
 import com.example.stockapplication.data.transfer.BackupTransfer
 import com.example.stockapplication.data.transfer.LocalAddress
 import com.example.stockapplication.data.sync.SyncMode
+import com.example.stockapplication.data.sync.syncStatusOf
 import com.example.stockapplication.data.dayOrdersCsvFileName
 import com.example.stockapplication.data.dayOrdersToCsv
 import com.example.stockapplication.data.ordersCsvFileName
@@ -164,6 +165,7 @@ fun StockApp(
     suppliesViewModel: SuppliesViewModel,
 ) {
     val cartState by cartViewModel.uiState.collectAsStateWithLifecycle()
+    val oversellPrompt by cartViewModel.oversellPrompt.collectAsStateWithLifecycle()
     var destination by rememberSaveable { mutableStateOf(AppDestinations.INVENTORY) }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -732,6 +734,15 @@ fun StockApp(
     // here runs on its own: the prompt asks, and the buttons on the panel are the only callers.
     val syncManager = (context.applicationContext as com.example.stockapplication.StockApplication).syncManager
     val syncUi by syncManager.state.collectAsStateWithLifecycle()
+    val pendingSyncChanges by syncManager.pendingChanges.collectAsStateWithLifecycle(initialValue = 0)
+    val syncStatus = syncStatusOf(
+        enabled = syncUi.config.enabled,
+        hasHub = syncUi.config.hasHub,
+        busy = syncUi.busy,
+        error = syncUi.error,
+        lastSyncAt = syncUi.config.lastSyncAt,
+        pendingChanges = pendingSyncChanges,
+    )
     var syncOpen by rememberSaveable { mutableStateOf(false) }
     var syncPrompted by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = syncOpen) { syncOpen = false }
@@ -1022,6 +1033,9 @@ fun StockApp(
                         state = state,
                         selectedTab = inventoryTab,
                         promos = promos,
+                        syncStatus = syncStatus,
+                        onOpenSync = { syncOpen = true },
+                        conflictedStockCount = syncUi.conflictedStockEvents.size,
                         onTabChange = { inventoryTab = it },
                         onQueryChange = viewModel::setSearchQuery,
                         onFilterChange = viewModel::setFilter,
@@ -1069,6 +1083,9 @@ fun StockApp(
                         onPaymentMethodChange = cartViewModel::setPaymentMethod,
                         onNoteChange = cartViewModel::setNote,
                         onCheckout = { cartViewModel.checkout() },
+                        oversellPrompt = oversellPrompt,
+                        onConfirmOversell = cartViewModel::confirmOversell,
+                        onDismissOversell = cartViewModel::dismissOversell,
                         // Dismissing the receipt is not a write: it only closes a dialog, and
                         // blocking it would leave the user trapped behind a sold receipt.
                         onDismissReceipt = cartViewModel::dismissReceipt,
@@ -1430,6 +1447,7 @@ fun StockApp(
                                 isExporting = activeExports > 0,
                                 onOpenTransfer = { transferOpen = true },
                                 onOpenSync = { syncOpen = true },
+                                syncStatus = syncStatus,
                                 autoUpdateCheck = autoUpdateCheck,
                                 onAutoUpdateCheckChange = updateManager::setAutoCheckEnabled,
                                 onCheckForUpdates = { updateManager.check(manual = true) },
@@ -1795,7 +1813,12 @@ fun StockApp(
                 label = "sync"
             ) { syncShowing ->
                 if (syncShowing) {
-                    SyncScreen(manager = syncManager, onBack = { syncOpen = false })
+                    SyncScreen(
+                        manager = syncManager,
+                        syncStatus = syncStatus,
+                        oversoldCount = state.products.count { it.quantity < 0 },
+                        onBack = { syncOpen = false },
+                    )
                 }
             }
 

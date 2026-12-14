@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -55,7 +56,9 @@ import com.example.stockapplication.data.SyncRoleMain
 import com.example.stockapplication.data.SyncRoleSub
 import com.example.stockapplication.data.sync.SyncConfig
 import com.example.stockapplication.data.sync.SyncMode
+import com.example.stockapplication.data.sync.SyncStatus
 import com.example.stockapplication.data.sync.SyncTransportKind
+import com.example.stockapplication.ui.components.SyncStatusBanner
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -72,6 +75,8 @@ import java.util.Locale
 @Composable
 fun SyncScreen(
     manager: com.example.stockapplication.data.sync.SyncManager,
+    syncStatus: SyncStatus,
+    oversoldCount: Int = 0,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -117,6 +122,14 @@ fun SyncScreen(
             // ---- status and actions
             SyncCard {
                 Text(stringResource(R.string.sync_status), style = MaterialTheme.typography.titleMedium)
+                SyncStatusBanner(
+                    status = syncStatus,
+                    detailOverride = when {
+                        ui.busy -> ui.progress
+                        ui.error.isNotBlank() -> ui.error
+                        else -> null
+                    },
+                )
                 Text(
                     stringResource(
                         R.string.sync_last_time,
@@ -131,14 +144,28 @@ fun SyncScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (ui.error.isNotBlank()) {
-                    Text(ui.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-                } else if (ui.lastMessage.isNotBlank()) {
+                if (ui.error.isBlank() && ui.lastMessage.isNotBlank()) {
                     Text(ui.lastMessage, style = MaterialTheme.typography.bodyMedium)
+                }
+                if (ui.conflictedStockEvents.isNotEmpty()) {
+                    Text(
+                        stringResource(
+                            R.string.sync_stocktake_conflicts,
+                            ui.conflictedStockEvents.size,
+                        ),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                if (oversoldCount > 0) {
+                    Text(
+                        stringResource(R.string.sync_oversold, oversoldCount),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
                 if (ui.busy) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Text(ui.progress, style = MaterialTheme.typography.bodySmall)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Button(
@@ -373,6 +400,41 @@ fun SyncScreen(
 
             Spacer(Modifier.size(24.dp))
         }
+    }
+
+    ui.poolJoin?.let {
+        AlertDialog(
+            onDismissRequest = manager::cancelPoolJoin,
+            title = { Text(stringResource(R.string.sync_pool_join_title)) },
+            text = { Text(stringResource(R.string.sync_pool_join_body)) },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                if (manager.resolvePoolJoin(addLocalStock = true)) {
+                                    manager.syncWithImageIndex(SyncMode.SYNC)
+                                }
+                            }
+                        },
+                    ) { Text(stringResource(R.string.sync_pool_join_add)) }
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                if (manager.resolvePoolJoin(addLocalStock = false)) {
+                                    manager.syncWithImageIndex(SyncMode.SYNC)
+                                }
+                            }
+                        },
+                    ) { Text(stringResource(R.string.sync_pool_join_replace)) }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = manager::cancelPoolJoin) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
     }
 }
 
