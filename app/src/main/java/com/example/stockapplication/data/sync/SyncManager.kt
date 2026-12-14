@@ -20,11 +20,15 @@ import com.example.stockapplication.data.SyncLocation
 import com.example.stockapplication.data.SyncRequest
 import com.example.stockapplication.data.SyncRoleSub
 import com.example.stockapplication.data.Tag
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
@@ -63,6 +67,14 @@ class SyncManager(
     private val baseStore = SyncBaseStore(context)
     private val _state = MutableStateFlow(SyncUiState())
     val state: StateFlow<SyncUiState> = _state.asStateFlow()
+
+    /**
+     * Sync is owned by the manager, not by whichever screen pressed the button. Leaving the Sync
+     * screen or rotating the activity cancels a rememberCoroutineScope, and a sync caught in that
+     * cancellation would otherwise stop halfway and show "rememberCoroutineScope left the
+     * composition" as an error. The manager lives for the whole process, so the work finishes.
+     */
+    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Local work still waiting for a push; drives the colour-coded sync badge. */
     val pendingChanges: Flow<Int> = dao.observePendingChangeCount()
@@ -122,6 +134,11 @@ class SyncManager(
                 poolJoin = SyncPoolJoin(join.hubPoolId, join.localEventCount),
             )
             null
+        } catch (cancelled: CancellationException) {
+            /* Cancellation is not a sync failure. Clear the in-flight marker and let the caller's
+               cancellation propagate without writing "…left the composition" into the error UI. */
+            _state.value = _state.value.copy(busy = false, progress = "")
+            throw cancelled
         } catch (error: Exception) {
             _state.value = _state.value.copy(
                 busy = false,
@@ -130,6 +147,25 @@ class SyncManager(
                 lastMessage = "",
             )
             null
+        }
+    }
+
+    /**
+     * Starts a sync in the manager-owned scope, optionally saving the draft settings first.
+     * Callers from Compose should use this instead of launching in a composition scope.
+     */
+    fun startSync(mode: SyncMode, configToSave: SyncConfig? = null) {
+        if (_state.value.busy) return
+        syncScope.launch {
+            if (configToSave != null) saveConfig(configToSave)
+            syncWithImageIndex(mode)
+        }
+    }
+
+    /** Applies the Add/Replace choice and retries the sync in the manager-owned scope. */
+    fun startPoolJoinResolution(addLocalStock: Boolean) {
+        syncScope.launch {
+            if (resolvePoolJoin(addLocalStock)) syncWithImageIndex(SyncMode.SYNC)
         }
     }
 

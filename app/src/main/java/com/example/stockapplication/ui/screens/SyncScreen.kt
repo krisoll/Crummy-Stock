@@ -175,12 +175,7 @@ fun SyncScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
-                        onClick = {
-                            scope.launch {
-                                manager.saveConfig(draft)
-                                manager.syncWithImageIndex(SyncMode.SYNC)
-                            }
-                        },
+                        onClick = { manager.startSync(SyncMode.SYNC, draft) },
                         enabled = !ui.busy && draft.enabled && draft.hasHub,
                     ) {
                         Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -188,12 +183,7 @@ fun SyncScreen(
                         Text(stringResource(R.string.sync_now))
                     }
                     OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                manager.saveConfig(draft)
-                                manager.syncWithImageIndex(SyncMode.PULL)
-                            }
-                        },
+                        onClick = { manager.startSync(SyncMode.PULL, draft) },
                         enabled = !ui.busy && draft.enabled && draft.hasHub,
                     ) { Text(stringResource(R.string.sync_pull)) }
                 }
@@ -203,12 +193,7 @@ fun SyncScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     TextButton(
-                        onClick = {
-                            scope.launch {
-                                manager.saveConfig(draft)
-                                manager.syncWithImageIndex(SyncMode.FULL)
-                            }
-                        },
+                        onClick = { manager.startSync(SyncMode.FULL, draft) },
                         enabled = !ui.busy && draft.enabled && draft.hasHub,
                     ) { Text(stringResource(R.string.sync_full)) }
                     TextButton(
@@ -428,22 +413,10 @@ fun SyncScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     TextButton(
-                        onClick = {
-                            scope.launch {
-                                if (manager.resolvePoolJoin(addLocalStock = true)) {
-                                    manager.syncWithImageIndex(SyncMode.SYNC)
-                                }
-                            }
-                        },
+                        onClick = { manager.startPoolJoinResolution(addLocalStock = true) },
                     ) { Text(stringResource(R.string.sync_pool_join_add)) }
                     TextButton(
-                        onClick = {
-                            scope.launch {
-                                if (manager.resolvePoolJoin(addLocalStock = false)) {
-                                    manager.syncWithImageIndex(SyncMode.SYNC)
-                                }
-                            }
-                        },
+                        onClick = { manager.startPoolJoinResolution(addLocalStock = false) },
                     ) { Text(stringResource(R.string.sync_pool_join_replace)) }
                 }
             },

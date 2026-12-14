@@ -1013,7 +1013,7 @@ fun StockApp(
                         onOpenSync = { syncOpen = true },
                         onSyncNow = {
                             if (syncUi.config.enabled && syncUi.config.hasHub && !syncUi.busy) {
-                                scope.launch { syncManager.syncWithImageIndex(SyncMode.SYNC) }
+                                syncManager.startSync(SyncMode.SYNC)
                             } else {
                                 syncOpen = true
                             }
