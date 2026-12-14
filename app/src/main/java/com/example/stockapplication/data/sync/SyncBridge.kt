@@ -331,14 +331,828 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
     // ------------------------------------------------------------------ state -> local
 
     /**
+     * One incoming record resolved to the local row that will carry it.
+     *
+     * [row] is null when the local database has no row for this natural key yet and the record has
+     * to be inserted. [aliases] holds every other uuid that must resolve to the same row: duplicate
+     * uuids from a hub, and the uuid the adopted local row had before the merge.
+     */
+    private class KeyedTarget<T>(
+        val row: T?,
+        val uuid: String,
+        val key: String,
+        val previousUuid: String,
+        val previousKey: String,
+        val aliases: List<String>,
+    )
+
+    /**
+     * Resolves incoming records to at most one local row per natural key.
+     *
+     * A hub can legitimately contain two records with the same name or barcode when they were
+     * created on different devices. Room's UNIQUE indexes (`categories.name`, `products.barcode`,
+     * …) cannot represent both, so the merge has to turn the extra records into aliases of one
+     * local row instead of trying to insert a duplicate and aborting the whole sync. The choice is
+     * deterministic: a hub uuid that already exists locally wins, then any hub uuid, then the
+     * lowest uuid. That keeps the winner stable across repeated pulls.
+     *
+     * A row whose uuid is absent from the hub keeps its local id and adopts the hub's uuid, so
+     * products, tags, purchases and promos that point at it by integer id do not lose their link.
+     */
+    private fun <T> planKeyed(
+        incoming: List<Pair<String, String>>,
+        locals: List<T>,
+        idOf: (T) -> Long,
+        uuidOf: (T) -> String,
+        keyOf: (T) -> String,
+        preferredUuids: Set<String> = emptySet(),
+    ): List<KeyedTarget<T>> {
+        val byUuid = locals.filter { uuidOf(it).isNotBlank() }.associateBy(uuidOf)
+        val byKey = locals.associateBy(keyOf)
+        val seenUuids = HashSet<String>()
+        val groups = LinkedHashMap<String, MutableList<String>>()
+        incoming.forEach { (uuid, key) ->
+            if (uuid.isBlank() || !seenUuids.add(uuid)) return@forEach
+            groups.getOrPut(key) { mutableListOf() }.add(uuid)
+        }
+        // A local row whose uuid appears anywhere in the merge belongs to that uuid, not to a
+        // same-name record from a different device. Claiming it by name first would re-key a row
+        // the hub already knows under another identity.
+        val reserved = groups.values.asSequence().flatten()
+            .mapNotNull { uuid -> byUuid[uuid]?.let(idOf) }
+            .toHashSet()
+        val groupKeyByUuid = HashMap<String, String>()
+        groups.forEach { (key, uuids) -> uuids.forEach { groupKeyByUuid[it] = key } }
+        val claimed = HashSet<Long>()
+        val plans = ArrayList<KeyedTarget<T>>(groups.size)
+        groups.forEach { (key, uuids) ->
+            // A uuid the hub already knows is the identity that has to survive; otherwise the
+            // next pull would keep resurrecting the local-only uuid and re-key the row forever.
+            val canonicalUuid = uuids.filter { it in preferredUuids && byUuid[it] != null }.minOrNull()
+                ?: uuids.filter { it in preferredUuids }.minOrNull()
+                ?: uuids.filter { byUuid[it] != null }.minOrNull()
+                ?: uuids.minOrNull()
+                ?: return@forEach
+            val row = byUuid[canonicalUuid] ?: byKey[key]?.takeIf {
+                val id = idOf(it)
+                id !in claimed &&
+                    (id !in reserved || groupKeyByUuid[uuidOf(it)] == key)
+            }
+            if (row != null) claimed += idOf(row)
+            val aliases = ArrayList<String>(uuids.size + 1)
+            uuids.forEach { if (it != canonicalUuid && it !in aliases) aliases += it }
+            val previousUuid = row?.let(uuidOf).orEmpty()
+            if (previousUuid.isNotBlank() && previousUuid != canonicalUuid && previousUuid !in aliases) {
+                aliases += previousUuid
+            }
+            plans += KeyedTarget(
+                row = row,
+                uuid = canonicalUuid,
+                key = key,
+                previousUuid = previousUuid,
+                previousKey = row?.let(keyOf).orEmpty(),
+                aliases = aliases,
+            )
+        }
+        return plans
+    }
+
+    /** A value that cannot collide with [used]; used for the brief name/barcode freeing pass. */
+    private fun uniquePlaceholder(prefix: String, discriminator: String, used: MutableSet<String>): String {
+        val base = prefix + discriminator
+        var candidate = base
+        var suffix = 2
+        while (!used.add(candidate)) {
+            candidate = "$base-$suffix"
+            suffix++
+        }
+        return candidate
+    }
+
+    /** A barcode-shaped placeholder, so a crash inside the apply transaction is still readable. */
+    private fun uniqueBarcode(used: MutableSet<String>, discriminator: String): String {
+        val base = "SYNC-" + discriminator
+        var candidate = base.take(48)
+        var suffix = 2
+        while (!used.add(candidate)) {
+            candidate = "$base-$suffix".take(48)
+            suffix++
+        }
+        return candidate
+    }
+
+    private suspend fun applyCategories(
+        rows: List<SyncObject>,
+        preferredUuids: Set<String>,
+    ): HashMap<String, Long> {
+        val incoming = LinkedHashMap<String, SyncObject>()
+        rows.forEach { row ->
+            val uuid = row["uuid"].syncStr()
+            if (uuid.isNotEmpty()) incoming.putIfAbsent(uuid, row)
+        }
+        val locals = dao.snapshotCategories()
+        val plans = planKeyed(
+            incoming.keys.map { it to incoming.getValue(it)["name"].syncStr() },
+            locals,
+            Category::id,
+            Category::uuid,
+            Category::name,
+            preferredUuids,
+        )
+        val keysInUse = HashSet<String>()
+        locals.forEach { keysInUse += it.name }
+        plans.forEach { keysInUse += it.key }
+        plans.forEach { plan ->
+            val row = plan.row ?: return@forEach
+            if (plan.previousKey == plan.key) return@forEach
+            dao.updateCategoryRecord(row.copy(name = uniquePlaceholder("__sync__", plan.uuid, keysInUse)))
+        }
+        val targetIds = plans.mapNotNull { it.row?.id }.toHashSet()
+        val finalKeys = plans.mapTo(HashSet()) { it.key }
+        locals.forEach { row ->
+            if (row.id !in targetIds && row.name in finalKeys) {
+                dao.updateCategoryRecord(row.copy(name = uniquePlaceholder("${row.name} (local)", row.id.toString(), keysInUse)))
+            }
+        }
+        val idByUuid = HashMap<String, Long>()
+        plans.forEach { plan ->
+            val row = incoming[plan.uuid] ?: return@forEach
+            val next = Category(
+                id = plan.row?.id ?: 0L,
+                name = plan.key,
+                uuid = plan.uuid,
+                at = row["at"].syncNum(),
+                dirty = row["dirty"].syncNum().toInt(),
+            )
+            val id = if (plan.row != null) {
+                dao.updateCategoryRecord(next)
+                plan.row.id
+            } else {
+                dao.insertCategoryRecord(next)
+            }
+            plan.aliases.forEach { if (!idByUuid.containsKey(it)) idByUuid[it] = id }
+            idByUuid[plan.uuid] = id
+        }
+        return idByUuid
+    }
+
+    private suspend fun applyTags(
+        rows: List<SyncObject>,
+        preferredUuids: Set<String>,
+    ): HashMap<String, Long> {
+        val incoming = LinkedHashMap<String, SyncObject>()
+        rows.forEach { row ->
+            val uuid = row["uuid"].syncStr()
+            if (uuid.isNotEmpty()) incoming.putIfAbsent(uuid, row)
+        }
+        val locals = dao.snapshotTags()
+        val plans = planKeyed(
+            incoming.keys.map { it to incoming.getValue(it)["name"].syncStr() },
+            locals,
+            Tag::id,
+            Tag::uuid,
+            Tag::name,
+            preferredUuids,
+        )
+        val keysInUse = HashSet<String>()
+        locals.forEach { keysInUse += it.name }
+        plans.forEach { keysInUse += it.key }
+        plans.forEach { plan ->
+            val row = plan.row ?: return@forEach
+            if (plan.previousKey == plan.key) return@forEach
+            dao.updateTagRecord(row.copy(name = uniquePlaceholder("__sync__", plan.uuid, keysInUse)))
+        }
+        val targetIds = plans.mapNotNull { it.row?.id }.toHashSet()
+        val finalKeys = plans.mapTo(HashSet()) { it.key }
+        locals.forEach { row ->
+            if (row.id !in targetIds && row.name in finalKeys) {
+                dao.updateTagRecord(row.copy(name = uniquePlaceholder("${row.name} (local)", row.id.toString(), keysInUse)))
+            }
+        }
+        val idByUuid = HashMap<String, Long>()
+        plans.forEach { plan ->
+            val row = incoming[plan.uuid] ?: return@forEach
+            val next = Tag(
+                id = plan.row?.id ?: 0L,
+                name = plan.key,
+                uuid = plan.uuid,
+                at = row["at"].syncNum(),
+                dirty = row["dirty"].syncNum().toInt(),
+            )
+            val id = if (plan.row != null) {
+                dao.updateTagRecord(next)
+                plan.row.id
+            } else {
+                dao.insertTagRecord(next)
+            }
+            plan.aliases.forEach { if (!idByUuid.containsKey(it)) idByUuid[it] = id }
+            idByUuid[plan.uuid] = id
+        }
+        return idByUuid
+    }
+
+    private suspend fun applyProviders(
+        rows: List<SyncObject>,
+        preferredUuids: Set<String>,
+    ): HashMap<String, Long> {
+        val incoming = LinkedHashMap<String, SyncObject>()
+        rows.forEach { row ->
+            val uuid = row["uuid"].syncStr()
+            if (uuid.isNotEmpty()) incoming.putIfAbsent(uuid, row)
+        }
+        val locals = dao.snapshotProviders()
+        val plans = planKeyed(
+            incoming.keys.map { it to incoming.getValue(it)["name"].syncStr() },
+            locals,
+            Provider::id,
+            Provider::uuid,
+            Provider::name,
+            preferredUuids,
+        )
+        val keysInUse = HashSet<String>()
+        locals.forEach { keysInUse += it.name }
+        plans.forEach { keysInUse += it.key }
+        plans.forEach { plan ->
+            val row = plan.row ?: return@forEach
+            if (plan.previousKey == plan.key) return@forEach
+            dao.updateProviderRecord(row.copy(name = uniquePlaceholder("__sync__", plan.uuid, keysInUse)))
+        }
+        val targetIds = plans.mapNotNull { it.row?.id }.toHashSet()
+        val finalKeys = plans.mapTo(HashSet()) { it.key }
+        locals.forEach { row ->
+            if (row.id !in targetIds && row.name in finalKeys) {
+                dao.updateProviderRecord(row.copy(name = uniquePlaceholder("${row.name} (local)", row.id.toString(), keysInUse)))
+            }
+        }
+        val idByUuid = HashMap<String, Long>()
+        plans.forEach { plan ->
+            val row = incoming[plan.uuid] ?: return@forEach
+            val next = (plan.row ?: Provider(id = 0L, name = "", uuid = plan.uuid)).copy(
+                name = plan.key,
+                phone = row["phone"].syncStr(),
+                address = row["address"].syncStr(),
+                notes = row["notes"].syncStr(),
+                uuid = plan.uuid,
+                at = row["at"].syncNum(),
+                dirty = row["dirty"].syncNum().toInt(),
+            )
+            val id = if (plan.row != null) {
+                dao.updateProviderRecord(next)
+                plan.row.id
+            } else {
+                dao.insertProviderRecord(next)
+            }
+            plan.aliases.forEach { if (!idByUuid.containsKey(it)) idByUuid[it] = id }
+            idByUuid[plan.uuid] = id
+        }
+        return idByUuid
+    }
+
+    private suspend fun applyMaterials(
+        rows: List<SyncObject>,
+        preferredUuids: Set<String>,
+    ): HashMap<String, Long> {
+        val incoming = LinkedHashMap<String, SyncObject>()
+        rows.forEach { row ->
+            val uuid = row["uuid"].syncStr()
+            if (uuid.isNotEmpty()) incoming.putIfAbsent(uuid, row)
+        }
+        val locals = dao.snapshotMaterials()
+        val plans = planKeyed(
+            incoming.keys.map { it to incoming.getValue(it)["name"].syncStr() },
+            locals,
+            Material::id,
+            Material::uuid,
+            Material::name,
+            preferredUuids,
+        )
+        val keysInUse = HashSet<String>()
+        locals.forEach { keysInUse += it.name }
+        plans.forEach { keysInUse += it.key }
+        plans.forEach { plan ->
+            val row = plan.row ?: return@forEach
+            if (plan.previousKey == plan.key) return@forEach
+            dao.updateMaterialRecord(row.copy(name = uniquePlaceholder("__sync__", plan.uuid, keysInUse)))
+        }
+        val targetIds = plans.mapNotNull { it.row?.id }.toHashSet()
+        val finalKeys = plans.mapTo(HashSet()) { it.key }
+        locals.forEach { row ->
+            if (row.id !in targetIds && row.name in finalKeys) {
+                dao.updateMaterialRecord(row.copy(name = uniquePlaceholder("${row.name} (local)", row.id.toString(), keysInUse)))
+            }
+        }
+        val idByUuid = HashMap<String, Long>()
+        plans.forEach { plan ->
+            val row = incoming[plan.uuid] ?: return@forEach
+            val next = (plan.row ?: Material(id = 0L, name = "", uuid = plan.uuid)).copy(
+                name = plan.key,
+                unit = MaterialUnit.fromId(row["unit"].syncStr()),
+                customUnit = row["customUnit"].syncStr(),
+                stock = row["stock"].syncNum().toInt(),
+                lowStockThreshold = row["lowStockThreshold"].syncNum().toInt(),
+                notes = row["notes"].syncStr(),
+                uuid = plan.uuid,
+                at = row["at"].syncNum(),
+                dirty = row["dirty"].syncNum().toInt(),
+            )
+            val id = if (plan.row != null) {
+                dao.updateMaterialRecord(next)
+                plan.row.id
+            } else {
+                dao.insertMaterialRecord(next)
+            }
+            plan.aliases.forEach { if (!idByUuid.containsKey(it)) idByUuid[it] = id }
+            idByUuid[plan.uuid] = id
+        }
+        return idByUuid
+    }
+
+    /**
+     * Applies products and returns both links needed later: uuid -> local id, and uuid -> the
+     * canonical product uuid (so a stock row that still names a merged duplicate lands on the
+     * surviving product).
+     */
+    private suspend fun applyProducts(
+        rows: List<SyncObject>,
+        categoryIdByUuid: Map<String, Long>,
+        preferredUuids: Set<String>,
+    ): Pair<HashMap<String, Long>, HashMap<String, String>> {
+        val incoming = LinkedHashMap<String, SyncObject>()
+        rows.forEach { row ->
+            val uuid = row["uuid"].syncStr()
+            if (uuid.isNotEmpty()) incoming.putIfAbsent(uuid, row)
+        }
+        val locals = dao.snapshotProducts()
+        val localsByUuid = locals.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
+        val usedBarcodes = HashSet<String>()
+        locals.forEach { usedBarcodes += it.barcode }
+        incoming.values.forEach { row ->
+            val barcode = row["barcode"].syncStr()
+            if (barcode.isNotEmpty()) usedBarcodes += barcode
+        }
+        val finalBarcodeByUuid = HashMap<String, String>()
+        incoming.forEach { (uuid, row) ->
+            val barcode = row["barcode"].syncStr()
+            finalBarcodeByUuid[uuid] = if (barcode.isNotEmpty()) {
+                barcode
+            } else {
+                /* A hub row can lack a barcode (older web data). Reuse the barcode this device
+                   already minted for that uuid; generating a fresh one every pull would make the
+                   product's identity churn without anything actually changing. */
+                localsByUuid[uuid]?.barcode?.takeIf { it.isNotEmpty() }
+                    ?: uniqueBarcode(usedBarcodes, uuid)
+            }
+        }
+        val plans = planKeyed(
+            incoming.keys.map { it to finalBarcodeByUuid.getValue(it) },
+            locals,
+            Product::id,
+            Product::uuid,
+            Product::barcode,
+            preferredUuids,
+        )
+        plans.forEach { plan ->
+            val row = plan.row ?: return@forEach
+            if (plan.previousKey == plan.key) return@forEach
+            dao.updateProductRecord(row.copy(barcode = uniqueBarcode(usedBarcodes, plan.uuid)))
+        }
+        val targetIds = plans.mapNotNull { it.row?.id }.toHashSet()
+        val finalBarcodes = plans.mapTo(HashSet()) { it.key }
+        locals.forEach { row ->
+            if (row.id !in targetIds && row.barcode in finalBarcodes) {
+                dao.updateProductRecord(row.copy(barcode = uniqueBarcode(usedBarcodes, "local-" + row.id)))
+            }
+        }
+        val idByUuid = HashMap<String, Long>()
+        val productUuidByUuid = HashMap<String, String>()
+        plans.forEach { plan ->
+            val row = incoming[plan.uuid] ?: return@forEach
+            val base = plan.row ?: Product(
+                id = 0L,
+                barcode = plan.key,
+                name = "",
+                quantity = 0,
+                uuid = plan.uuid,
+            )
+            val hash = row["imageHash"].syncStr()
+            val localImage = base.imagePath
+                ?: if (hash.isNotEmpty()) {
+                    locals.firstOrNull { it.imageHash == hash && it.imagePath != null }?.imagePath
+                } else {
+                    null
+                }
+                ?: SyncImageStore.blobFileName(hash)?.takeIf {
+                    hash.isNotEmpty() && SyncImageStore.blobFile(context, hash)?.exists() == true
+                }
+            val next = base.copy(
+                name = row["name"].syncStr(),
+                barcode = plan.key,
+                priceCents = row["priceCents"].syncNum(),
+                categoryId = categoryIdByUuid[row["categoryUuid"].syncStr()],
+                imageHash = hash,
+                imagePath = localImage ?: base.imagePath,
+                uuid = plan.uuid,
+                at = row["at"].syncNum(),
+                dirty = row["dirty"].syncNum().toInt(),
+            )
+            val id = if (plan.row != null) {
+                dao.updateProductRecord(next)
+                plan.row.id
+            } else {
+                dao.insertProductRecord(next)
+            }
+            plan.aliases.forEach {
+                if (!idByUuid.containsKey(it)) idByUuid[it] = id
+                if (!productUuidByUuid.containsKey(it)) productUuidByUuid[it] = plan.uuid
+            }
+            idByUuid[plan.uuid] = id
+            productUuidByUuid[plan.uuid] = plan.uuid
+        }
+        return idByUuid to productUuidByUuid
+    }
+
+    private suspend fun applyPromos(
+        rows: List<SyncObject>,
+        categoryIdByUuid: Map<String, Long>,
+        productIdByUuid: Map<String, Long>,
+    ) {
+        val byUuid = LinkedHashMap<String, Promo>()
+        dao.snapshotPromos().forEach { byUuid[it.uuid] = it }
+        rows.forEach { row ->
+            val uuid = row["uuid"].syncStr()
+            if (uuid.isEmpty()) return@forEach
+            val cur = byUuid[uuid]
+            val ids = (syncArrayOrNull(row["productUuids"]) ?: syncArray())
+                .mapNotNull { productIdByUuid[it.syncStr()] }
+                .distinct()
+            val next = (cur ?: Promo(id = 0L, name = "", uuid = uuid)).copy(
+                name = row["name"].syncStr(),
+                kind = runCatching { PromoKind.valueOf(row["kind"].syncStr()) }.getOrDefault(PromoKind.CATEGORY),
+                categoryId = categoryIdByUuid[row["categoryUuid"].syncStr()],
+                productIdsCsv = ids.joinToString(","),
+                thresholdQuantity = row["thresholdQuantity"].syncNum().toInt(),
+                discountType = runCatching { DiscountType.valueOf(row["discountType"].syncStr()) }
+                    .getOrDefault(DiscountType.PERCENT),
+                discountPercentBasisPoints = row["discountPercentBasisPoints"].syncNum().toInt(),
+                discountFixedCents = row["discountFixedCents"].syncNum(),
+                enabled = row["enabled"].syncTruthy(),
+                startsAt = row["startsAt"].let {
+                    if (it == null || it is com.example.stockapplication.data.JsonParser.JsonNull) null else it.syncNum()
+                },
+                endsAt = row["endsAt"].let {
+                    if (it == null || it is com.example.stockapplication.data.JsonParser.JsonNull) null else it.syncNum()
+                },
+                at = row["at"].syncNum(),
+                dirty = row["dirty"].syncNum().toInt(),
+            )
+            if (cur == null) byUuid[uuid] = next.copy(id = dao.insertPromoRecord(next))
+            else {
+                dao.updatePromoRecord(next)
+                byUuid[uuid] = next
+            }
+        }
+    }
+
+    private suspend fun applyEntries(
+        rows: List<SyncObject>,
+        providerIdByUuid: Map<String, Long>,
+    ): HashMap<String, String> {
+        val byUuid = LinkedHashMap<String, MaterialEntry>()
+        dao.snapshotMaterialEntries().forEach {
+            if (it.uuid.isNotBlank()) byUuid.putIfAbsent(it.uuid, it)
+        }
+        val idByUuid = HashMap<String, String>()
+        val usedEntryIds = byUuid.values.mapTo(HashSet()) { it.entryId }
+        rows.forEach { row ->
+            val uuid = row["uuid"].syncStr()
+            if (uuid.isEmpty() || idByUuid.containsKey(uuid)) return@forEach
+            val cur = byUuid[uuid]
+            var entryId = if (cur != null) {
+                cur.entryId
+            } else {
+                row["entryId"].syncStr().ifBlank { "ENT-" + uuid.take(8) }
+            }
+            if (cur == null) {
+                var suffix = 2
+                while (entryId in usedEntryIds || dao.findMaterialEntry(entryId) != null) {
+                    entryId = "ENT-" + uuid.take(8) + "-" + suffix
+                    suffix++
+                }
+            }
+            usedEntryIds += entryId
+            val next = (cur ?: MaterialEntry(
+                entryId = entryId,
+                providerId = null,
+                providerName = "",
+                purchasedAt = 0L,
+                totalCents = 0L,
+                lineCount = 0,
+                uuid = uuid,
+            )).copy(
+                entryId = entryId,
+                providerId = providerIdByUuid[row["providerUuid"].syncStr()],
+                providerName = row["providerName"].syncStr(),
+                purchasedAt = row["purchasedAt"].syncNum(),
+                reference = row["reference"].syncStr(),
+                note = row["note"].syncStr(),
+                totalCents = row["totalCents"].syncNum(),
+                lineCount = row["lineCount"].syncNum().toInt(),
+                uuid = uuid,
+                at = row["at"].syncNum(),
+                dirty = row["dirty"].syncNum().toInt(),
+            )
+            if (cur == null) dao.insertMaterialEntryRecord(next)
+            else dao.updateMaterialEntryRecord(next)
+            idByUuid[uuid] = entryId
+        }
+        return idByUuid
+    }
+
+    /**
+     * Rebuilds purchase lines from the merged set: the `(entryId, materialId)` pair is unique
+     * locally but a hub can describe the same pair twice under different uuids. Rows that predate
+     * the uuid backfill are retained at the end, unlinked if their pair was already taken, so a
+     * failed backfill cannot silently delete purchase history.
+     */
+    private suspend fun rebuildEntryLines(
+        rows: List<SyncObject>,
+        entryIdByUuid: Map<String, String>,
+        materialIdByUuid: Map<String, Long>,
+    ) {
+        val blank = dao.snapshotMaterialEntryLines().filter { it.uuid.isBlank() }
+        dao.clearAllMaterialEntryLines()
+        val seenUuids = HashSet<String>()
+        val seenPairs = HashSet<String>()
+        rows.forEach { row ->
+            val uuid = row["uuid"].syncStr()
+            if (uuid.isEmpty() || !seenUuids.add(uuid)) return@forEach
+            val entryId = entryIdByUuid[row["entryUuid"].syncStr()] ?: return@forEach
+            val materialId = materialIdByUuid[row["materialUuid"].syncStr()]
+            if (materialId != null && !seenPairs.add("$entryId|$materialId")) return@forEach
+            dao.insertMaterialEntryLineRecord(
+                MaterialEntryLine(
+                    entryId = entryId,
+                    materialId = materialId,
+                    materialName = row["materialName"].syncStr(),
+                    unit = MaterialUnit.fromId(row["unit"].syncStr()),
+                    customUnit = row["customUnit"].syncStr(),
+                    quantity = row["quantity"].syncNum().toInt(),
+                    unitCostCents = row["unitCostCents"].syncNum(),
+                    uuid = uuid,
+                    at = row["at"].syncNum(),
+                    dirty = row["dirty"].syncNum().toInt(),
+                )
+            )
+        }
+        blank.forEach { line ->
+            if (dao.findMaterialEntry(line.entryId) == null) return@forEach
+            val materialId = line.materialId?.takeIf { dao.findMaterial(it) != null }
+            val key = materialId?.let { "${line.entryId}|$it" }
+            val preserved = if (key == null || seenPairs.add(key)) line else line.copy(materialId = null)
+            runCatching { dao.insertMaterialEntryLineRecord(preserved.copy(id = 0L)) }
+        }
+    }
+
+    /** Recipes have the same local pair rule as purchase lines, so they are rebuilt the same way. */
+    private suspend fun rebuildRecipes(
+        rows: List<SyncObject>,
+        productIdByUuid: Map<String, Long>,
+        materialIdByUuid: Map<String, Long>,
+    ) {
+        val blank = dao.snapshotProductMaterials().filter { it.uuid.isBlank() }
+        dao.clearAllProductMaterials()
+        val seenUuids = HashSet<String>()
+        val seenPairs = HashSet<String>()
+        rows.forEach { row ->
+            val uuid = row["uuid"].syncStr()
+            if (uuid.isEmpty() || !seenUuids.add(uuid)) return@forEach
+            val productId = productIdByUuid[row["productUuid"].syncStr()] ?: return@forEach
+            val materialId = materialIdByUuid[row["materialUuid"].syncStr()]
+            if (materialId != null && !seenPairs.add("$productId|$materialId")) return@forEach
+            dao.insertProductMaterialRecord(
+                ProductMaterial(
+                    productId = productId,
+                    materialId = materialId,
+                    materialName = row["materialName"].syncStr(),
+                    unit = MaterialUnit.fromId(row["unit"].syncStr()),
+                    customUnit = row["customUnit"].syncStr(),
+                    quantityMilli = row["quantityMilli"].syncNum(),
+                    uuid = uuid,
+                    at = row["at"].syncNum(),
+                    dirty = row["dirty"].syncNum().toInt(),
+                )
+            )
+        }
+        blank.forEach { line ->
+            if (dao.findById(line.productId) == null) return@forEach
+            val materialId = line.materialId?.takeIf { dao.findMaterial(it) != null }
+            val key = materialId?.let { "${line.productId}|$it" }
+            val preserved = if (key == null || seenPairs.add(key)) line else line.copy(materialId = null)
+            runCatching { dao.insertProductMaterialRecord(preserved.copy(id = 0L)) }
+        }
+    }
+
+    /** Tag links are a pure set of pairs; rebuilding also covers two hub tags that merged. */
+    private suspend fun rebuildTagLinks(
+        rows: List<SyncObject>,
+        productIdByUuid: Map<String, Long>,
+        tagIdByUuid: Map<String, Long>,
+    ) {
+        dao.clearAllProductTags()
+        val seen = HashSet<String>()
+        rows.forEach { row ->
+            val productId = productIdByUuid[row["productUuid"].syncStr()] ?: return@forEach
+            val tagId = tagIdByUuid[row["tagUuid"].syncStr()] ?: return@forEach
+            if (seen.add("$productId|$tagId")) {
+                dao.insertProductTag(com.example.stockapplication.data.ProductTag(productId, tagId))
+            }
+        }
+    }
+
+    private suspend fun applyOrders(rows: List<SyncObject>): HashMap<String, SaleOrder> {
+        val byUuid = HashMap<String, SaleOrder>()
+        dao.snapshotOrders().forEach { if (it.uuid.isNotBlank()) byUuid.putIfAbsent(it.uuid, it) }
+        val usedIds = byUuid.values.mapTo(HashSet()) { it.orderId }
+        rows.forEach { row ->
+            val uuid = row["uuid"].syncStr()
+            if (uuid.isEmpty() || byUuid.containsKey(uuid)) return@forEach
+            var orderId = row["orderId"].syncStr().ifBlank { "ORD-" + uuid.take(8) }
+            var suffix = 2
+            while (orderId in usedIds || dao.findOrder(orderId) != null) {
+                orderId = "ORD-" + uuid.take(8) + "-" + suffix
+                suffix++
+            }
+            usedIds += orderId
+            val next = SaleOrder(
+                orderId = orderId,
+                soldAt = row["soldAt"].syncNum(),
+                paymentMethod = runCatching { PaymentMethod.valueOf(row["paymentMethod"].syncStr()) }
+                    .getOrDefault(PaymentMethod.CASH),
+                itemsSubtotalCents = row["itemsSubtotalCents"].syncNum(),
+                promoDiscountCents = row["promoDiscountCents"].syncNum(),
+                promoName = row["promoName"].syncStr(),
+                taxRateBasisPoints = row["taxRateBasisPoints"].syncNum().toInt(),
+                taxCents = row["taxCents"].syncNum(),
+                cardFeeRateBasisPoints = row["cardFeeRateBasisPoints"].syncNum().toInt(),
+                cardFeeFixedCents = row["cardFeeFixedCents"].syncNum(),
+                cardFeeCents = row["cardFeeCents"].syncNum(),
+                totalCents = row["totalCents"].syncNum(),
+                itemCount = row["itemCount"].syncNum().toInt(),
+                note = row["note"].syncStr(),
+                uuid = uuid,
+                at = row["at"].syncNum(),
+                dirty = 0,
+                locationId = row["locationId"].syncStr(),
+            )
+            dao.insertOrderRecord(next)
+            byUuid[uuid] = next
+        }
+        return byUuid
+    }
+
+    private suspend fun applySales(
+        rows: List<SyncObject>,
+        productIdByUuid: Map<String, Long>,
+        orderByUuid: Map<String, SaleOrder>,
+    ) {
+        val seen = HashSet<String>()
+        dao.snapshotSales().forEach { if (it.uuid.isNotBlank()) seen.add(it.uuid) }
+        rows.forEach { row ->
+            val uuid = row["uuid"].syncStr()
+            if (uuid.isEmpty() || uuid in seen) return@forEach
+            val productId = productIdByUuid[row["productUuid"].syncStr()] ?: return@forEach
+            val orderId = orderByUuid[row["orderUuid"].syncStr()]?.orderId ?: ""
+            dao.insertSaleRecord(
+                Sale(
+                    productId = productId,
+                    productName = row["productName"].syncStr(),
+                    barcode = row["barcode"].syncStr(),
+                    quantity = row["quantity"].syncNum().toInt(),
+                    unitPriceCents = row["unitPriceCents"].syncNum(),
+                    soldAt = row["soldAt"].syncNum(),
+                    orderId = orderId,
+                    uuid = uuid,
+                    at = row["at"].syncNum(),
+                    dirty = 0,
+                )
+            )
+            seen.add(uuid)
+        }
+    }
+
+    private suspend fun applyRequestsAndTombstones(state: SyncObject) {
+        dao.upsertRequests(SyncEngine.list(state, "requests").objects().map { row ->
+            SyncRequest(
+                uuid = row["uuid"].syncStr(),
+                kind = row["kind"].syncStr(),
+                targetUuid = row["targetUuid"].syncStr(),
+                fieldsJson = syncStableStringify(row["fields"] ?: syncObject()),
+                at = row["at"].syncNum(),
+                seq = row["seq"].syncNum(),
+                deviceId = row["deviceId"].syncStr(),
+                locationId = row["locationId"].syncStr(),
+                note = row["note"].syncStr(),
+                resolved = if (row["resolved"].syncTruthy()) 1 else 0,
+                dirty = row["dirty"].syncNum().toInt(),
+            )
+        })
+        dao.clearAllTombstones()
+        SyncEngine.list(state, "tombstones").objects().forEach { row ->
+            dao.insertTombstone(
+                SyncTombstone(
+                    kind = row["kind"].syncStr(),
+                    uuid = row["uuid"].syncStr(),
+                    at = row["at"].syncNum(),
+                    seq = row["seq"].syncNum(),
+                    reason = row["reason"].syncStr(),
+                    dirty = row["dirty"].syncNum().toInt(),
+                )
+            )
+        }
+    }
+
+    private suspend fun applyStock(
+        state: SyncObject,
+        me: String,
+        productIdByUuid: Map<String, Long>,
+        productUuidByUuid: Map<String, String>,
+    ) {
+        dao.clearAllLocationStock()
+        val rows = SyncEngine.list(state, "stock").objects()
+        val others = rows
+            .filter { it["locationId"].syncStr() != me && it["productUuid"].syncStr().isNotEmpty() }
+            .mapNotNull { row ->
+                val productUuid = productUuidByUuid[row["productUuid"].syncStr()] ?: return@mapNotNull null
+                LocationStock(
+                    productUuid = productUuid,
+                    locationId = row["locationId"].syncStr(),
+                    quantity = row["quantity"].syncNum().toInt(),
+                    at = row["at"].syncNum(),
+                    seq = row["seq"].syncNum(),
+                    reason = row["reason"].syncStr(),
+                )
+            }
+        if (others.isNotEmpty()) dao.upsertLocationStock(others)
+
+        rows.forEach { row ->
+            if (row["locationId"].syncStr() != me) return@forEach
+            val productId = productIdByUuid[row["productUuid"].syncStr()] ?: return@forEach
+            val product = dao.findById(productId) ?: return@forEach
+            dao.updateProductRecord(
+                product.copy(
+                    quantity = row["quantity"].syncNum().toInt(),
+                    stockSeq = row["seq"].syncNum(),
+                    stockAt = maxOf(product.stockAt, row["at"].syncNum()),
+                    stockDirty = row["dirty"].syncNum().toInt(),
+                )
+            )
+        }
+    }
+
+    private suspend fun applyImages(state: SyncObject) {
+        dao.clearAllSyncImages()
+        dao.upsertSyncImages(SyncEngine.list(state, "images").objects().mapNotNull { raw ->
+            val row = raw as? SyncObject ?: return@mapNotNull null
+            val hash = row["hash"].syncStr()
+            if (hash.isEmpty()) return@mapNotNull null
+            SyncImage(
+                hash = hash,
+                ext = row["ext"].syncStr().ifEmpty { "jpg" },
+                bytes = row["bytes"].syncNum(),
+                at = row["at"].syncNum(),
+                seq = row["seq"].syncNum(),
+                dirty = row["dirty"].syncNum().toInt(),
+            )
+        })
+    }
+
+    /**
      * Writes a merged state back into Room as a plain diff.
      *
      * The merged state already contains this device's protected pending work, so there is nothing
      * left to decide here: update what is present, insert what is new, drop catalogue rows a
      * tombstone hid. Raw DAO writes are used throughout — none of them re-stamp `dirty`, because a
      * merge is not an edit.
+     *
+     * ## Natural keys are reconciled before anything is written
+     *
+     * A uuid is the wire identity, but Room additionally enforces local natural keys: category,
+     * tag, provider and material names, product barcodes, recipe pairs and purchase-line pairs.
+     * Two devices can independently create "Drinks" (or the same barcode), and a hub assembled
+     * from both is valid sync data that the local schema cannot store twice. Every one of those
+     * keys is therefore planned up front: the first record keeps the row, duplicates become
+     * aliases of it, and a local row with the same key but a different uuid adopts the hub uuid.
+     * That makes the write order irrelevant and keeps a constraint from aborting the merge.
+     *
+     * [hubState] is the hub's own view before this device's unpushed work. Its uuids win a
+     * natural-key collision, so repeated pulls do not oscillate between a local-only uuid and the
+     * hub uuid.
      */
-    suspend fun applyState(state: SyncObject, cfg: SyncConfig) {
+    suspend fun applyState(
+        state: SyncObject,
+        cfg: SyncConfig,
+        hubState: SyncObject? = null,
+    ) {
         val me = cfg.locationId
         val categories = SyncEngine.list(state, "categories").objects()
         val tags = SyncEngine.list(state, "tags").objects()
@@ -379,427 +1193,27 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
             if (it.uuid.isNotBlank() && it.uuid !in keepProductMaterials) dao.deleteProductMaterialByUuid(it.uuid)
         }
 
-        // ---- categories, then tags: products and links point at them
-        val categoryByUuid = LinkedHashMap<String, Category>()
-        dao.snapshotCategories().forEach { categoryByUuid[it.uuid] = it }
-        categories.forEach { row ->
-            val uuid = row["uuid"].syncStr()
-            if (uuid.isEmpty()) return@forEach
-            val cur = categoryByUuid[uuid]
-            val name = row["name"].syncStr()
-            if (cur == null) {
-                val id = dao.insertCategoryRecord(
-                    Category(id = 0L, name = name, uuid = uuid, at = row["at"].syncNum(), dirty = row["dirty"].syncNum().toInt())
-                )
-                categoryByUuid[uuid] = Category(id = id, name = name, uuid = uuid, at = row["at"].syncNum(), dirty = row["dirty"].syncNum().toInt())
-            } else {
-                dao.updateCategoryRecord(cur.copy(name = name, at = row["at"].syncNum(), dirty = row["dirty"].syncNum().toInt()))
-                categoryByUuid[uuid] = cur.copy(name = name, at = row["at"].syncNum(), dirty = row["dirty"].syncNum().toInt())
-            }
-        }
-        val categoryIdByUuid = categoryByUuid.mapValues { it.value.id }
+        val preferredCategories = hubState?.let { SyncEngine.list(it, "categories").objects().uuidSet() }.orEmpty()
+        val preferredTags = hubState?.let { SyncEngine.list(it, "tags").objects().uuidSet() }.orEmpty()
+        val preferredProducts = hubState?.let { SyncEngine.list(it, "products").objects().uuidSet() }.orEmpty()
+        val preferredProviders = hubState?.let { SyncEngine.list(it, "providers").objects().uuidSet() }.orEmpty()
+        val preferredMaterials = hubState?.let { SyncEngine.list(it, "materials").objects().uuidSet() }.orEmpty()
 
-        val tagByUuid = LinkedHashMap<String, Tag>()
-        dao.snapshotTags().forEach { tagByUuid[it.uuid] = it }
-        tags.forEach { row ->
-            val uuid = row["uuid"].syncStr()
-            if (uuid.isEmpty()) return@forEach
-            val cur = tagByUuid[uuid]
-            val name = row["name"].syncStr()
-            if (cur == null) {
-                val id = dao.insertTagRecord(Tag(id = 0L, name = name, uuid = uuid, at = row["at"].syncNum(), dirty = row["dirty"].syncNum().toInt()))
-                tagByUuid[uuid] = Tag(id = id, name = name, uuid = uuid, at = row["at"].syncNum(), dirty = row["dirty"].syncNum().toInt())
-            } else {
-                dao.updateTagRecord(cur.copy(name = name, at = row["at"].syncNum(), dirty = row["dirty"].syncNum().toInt()))
-                tagByUuid[uuid] = cur.copy(name = name, at = row["at"].syncNum(), dirty = row["dirty"].syncNum().toInt())
-            }
-        }
-        val tagIdByUuid = tagByUuid.mapValues { it.value.id }
-
-        // ---- providers and materials before the rows that point at them
-        val providerByUuid = LinkedHashMap<String, Provider>()
-        dao.snapshotProviders().forEach { providerByUuid[it.uuid] = it }
-        providers.forEach { row ->
-            val uuid = row["uuid"].syncStr()
-            if (uuid.isEmpty()) return@forEach
-            val cur = providerByUuid[uuid]
-            val next = (cur ?: Provider(id = 0L, name = "", uuid = uuid)).copy(
-                name = row["name"].syncStr(),
-                phone = row["phone"].syncStr(),
-                address = row["address"].syncStr(),
-                notes = row["notes"].syncStr(),
-                at = row["at"].syncNum(),
-                dirty = row["dirty"].syncNum().toInt(),
-            )
-            if (cur == null) {
-                val id = dao.insertProviderRecord(next)
-                providerByUuid[uuid] = next.copy(id = id)
-            } else {
-                dao.updateProviderRecord(next)
-                providerByUuid[uuid] = next
-            }
-        }
-        val providerIdByUuid = providerByUuid.mapValues { it.value.id }
-
-        val materialByUuid = LinkedHashMap<String, Material>()
-        dao.snapshotMaterials().forEach { materialByUuid[it.uuid] = it }
-        materials.forEach { row ->
-            val uuid = row["uuid"].syncStr()
-            if (uuid.isEmpty()) return@forEach
-            val cur = materialByUuid[uuid]
-            val next = (cur ?: Material(id = 0L, name = "", uuid = uuid)).copy(
-                name = row["name"].syncStr(),
-                unit = MaterialUnit.fromId(row["unit"].syncStr()),
-                customUnit = row["customUnit"].syncStr(),
-                stock = row["stock"].syncNum().toInt(),
-                lowStockThreshold = row["lowStockThreshold"].syncNum().toInt(),
-                notes = row["notes"].syncStr(),
-                at = row["at"].syncNum(),
-                dirty = row["dirty"].syncNum().toInt(),
-            )
-            if (cur == null) {
-                val id = dao.insertMaterialRecord(next)
-                materialByUuid[uuid] = next.copy(id = id)
-            } else {
-                dao.updateMaterialRecord(next)
-                materialByUuid[uuid] = next
-            }
-        }
-        val materialIdByUuid = materialByUuid.mapValues { it.value.id }
-
-        // ---- products. A new product whose barcode is already taken locally is the one collision
-        // that cannot be inserted; adopt the existing row when it has no identity of its own yet.
-        val productByUuid = LinkedHashMap<String, Product>()
-        dao.snapshotProducts().forEach { productByUuid[it.uuid] = it }
-        products.forEach { row ->
-            val uuid = row["uuid"].syncStr()
-            if (uuid.isEmpty()) return@forEach
-            val cur = productByUuid[uuid]
-            val barcode = row["barcode"].syncStr()
-            val hash = row["imageHash"].syncStr()
-            val localImage = cur?.imagePath
-                ?: productByUuid.values.firstOrNull { it.imageHash == hash && it.imagePath != null }?.imagePath
-                ?: SyncImageStore.blobFileName(hash)?.takeIf { hash.isNotEmpty() && SyncImageStore.blobFile(context, hash)?.exists() == true }
-            val next = (cur ?: Product(id = 0L, barcode = barcode, name = "", quantity = 0, uuid = uuid)).copy(
-                name = row["name"].syncStr(),
-                barcode = barcode.ifBlank { cur?.barcode ?: BarcodeGenerator.next() },
-                priceCents = row["priceCents"].syncNum(),
-                categoryId = categoryIdByUuid[row["categoryUuid"].syncStr()],
-                imageHash = hash,
-                imagePath = localImage ?: cur?.imagePath,
-                at = row["at"].syncNum(),
-                dirty = row["dirty"].syncNum().toInt(),
-            )
-            if (cur == null) {
-                val clash = dao.findByBarcode(next.barcode)
-                if (clash != null && clash.uuid.isBlank()) {
-                    // The local row has no identity yet, so it is the same shelf item the hub is
-                    // describing; give it the hub's uuid instead of failing the whole merge.
-                    dao.updateProductRecord(next.copy(id = clash.id, uuid = uuid, quantity = clash.quantity))
-                    productByUuid[uuid] = next.copy(id = clash.id)
-                } else {
-                    val id = runCatching { dao.insertProductRecord(next) }.getOrNull()
-                        ?: return@forEach
-                    productByUuid[uuid] = next.copy(id = id)
-                }
-            } else {
-                dao.updateProductRecord(next)
-                productByUuid[uuid] = next
-            }
-        }
-        val productIdByUuid = productByUuid.mapValues { it.value.id }
-
-        // ---- promos
-        val promoByUuid = LinkedHashMap<String, Promo>()
-        dao.snapshotPromos().forEach { promoByUuid[it.uuid] = it }
-        promos.forEach { row ->
-            val uuid = row["uuid"].syncStr()
-            if (uuid.isEmpty()) return@forEach
-            val cur = promoByUuid[uuid]
-            val ids = (syncArrayOrNull(row["productUuids"]) ?: syncArray())
-                .mapNotNull { productIdByUuid[it.syncStr()] }
-                .distinct()
-            val next = (cur ?: Promo(id = 0L, name = "", uuid = uuid)).copy(
-                name = row["name"].syncStr(),
-                kind = runCatching { PromoKind.valueOf(row["kind"].syncStr()) }.getOrDefault(PromoKind.CATEGORY),
-                categoryId = categoryIdByUuid[row["categoryUuid"].syncStr()],
-                productIdsCsv = ids.joinToString(","),
-                thresholdQuantity = row["thresholdQuantity"].syncNum().toInt(),
-                discountType = runCatching { DiscountType.valueOf(row["discountType"].syncStr()) }
-                    .getOrDefault(DiscountType.PERCENT),
-                discountPercentBasisPoints = row["discountPercentBasisPoints"].syncNum().toInt(),
-                discountFixedCents = row["discountFixedCents"].syncNum(),
-                enabled = row["enabled"].syncTruthy(),
-                startsAt = row["startsAt"].let { if (it == null || it is com.example.stockapplication.data.JsonParser.JsonNull) null else it.syncNum() },
-                endsAt = row["endsAt"].let { if (it == null || it is com.example.stockapplication.data.JsonParser.JsonNull) null else it.syncNum() },
-                at = row["at"].syncNum(),
-                dirty = row["dirty"].syncNum().toInt(),
-            )
-            if (cur == null) promoByUuid[uuid] = next.copy(id = dao.insertPromoRecord(next))
-            else {
-                dao.updatePromoRecord(next)
-                promoByUuid[uuid] = next
-            }
-        }
-
-        // ---- purchase headers, then their lines
-        val entryByUuid = LinkedHashMap<String, MaterialEntry>()
-        dao.snapshotMaterialEntries().forEach { entryByUuid[it.uuid] = it }
-        val entryIdByUuid = HashMap<String, String>()
-        entries.forEach { row ->
-            val uuid = row["uuid"].syncStr()
-            if (uuid.isEmpty()) return@forEach
-            val cur = entryByUuid[uuid]
-            val wantedId = row["entryId"].syncStr().ifBlank { "ENT-" + uuid.take(8) }
-            val entryId = when {
-                cur != null -> cur.entryId
-                dao.findMaterialEntry(wantedId) == null -> wantedId
-                else -> "ENT-" + uuid.take(8)
-            }
-            val next = (cur ?: MaterialEntry(
-                entryId = entryId,
-                providerId = null,
-                providerName = "",
-                purchasedAt = 0L,
-                totalCents = 0L,
-                lineCount = 0,
-                uuid = uuid,
-            )).copy(
-                providerId = providerIdByUuid[row["providerUuid"].syncStr()],
-                providerName = row["providerName"].syncStr(),
-                purchasedAt = row["purchasedAt"].syncNum(),
-                reference = row["reference"].syncStr(),
-                note = row["note"].syncStr(),
-                totalCents = row["totalCents"].syncNum(),
-                lineCount = row["lineCount"].syncNum().toInt(),
-                at = row["at"].syncNum(),
-                dirty = row["dirty"].syncNum().toInt(),
-            )
-            if (cur == null) dao.insertMaterialEntryRecord(next)
-            else dao.updateMaterialEntryRecord(next)
-            entryByUuid[uuid] = next
-            entryIdByUuid[uuid] = entryId
-        }
-
-        val entryLineByUuid = HashMap<String, MaterialEntryLine>()
-        dao.snapshotMaterialEntryLines().forEach { if (it.uuid.isNotBlank()) entryLineByUuid[it.uuid] = it }
-        entryLines.forEach { row ->
-            val uuid = row["uuid"].syncStr()
-            if (uuid.isEmpty()) return@forEach
-            val entryUuid = row["entryUuid"].syncStr()
-            val entryId = entryIdByUuid[entryUuid] ?: entryByUuid[entryUuid]?.entryId ?: return@forEach
-            val cur = entryLineByUuid[uuid]
-            val next = (cur ?: MaterialEntryLine(
-                entryId = entryId,
-                materialId = null,
-                materialName = "",
-                unit = MaterialUnit.PIECE,
-                quantity = 0,
-                unitCostCents = 0L,
-                uuid = uuid,
-            )).copy(
-                entryId = entryId,
-                materialId = materialIdByUuid[row["materialUuid"].syncStr()],
-                materialName = row["materialName"].syncStr(),
-                unit = MaterialUnit.fromId(row["unit"].syncStr()),
-                customUnit = row["customUnit"].syncStr(),
-                quantity = row["quantity"].syncNum().toInt(),
-                unitCostCents = row["unitCostCents"].syncNum(),
-                at = row["at"].syncNum(),
-                dirty = row["dirty"].syncNum().toInt(),
-            )
-            if (cur == null) {
-                val id = dao.insertMaterialEntryLineRecord(next)
-                entryLineByUuid[uuid] = next.copy(id = id)
-            } else {
-                dao.updateMaterialEntryLineRecord(next)
-                entryLineByUuid[uuid] = next
-            }
-        }
-
-        // ---- recipes: identity is the uuid, but (productId, materialId) is unique locally
-        val recipeByUuid = HashMap<String, ProductMaterial>()
-        dao.snapshotProductMaterials().forEach { if (it.uuid.isNotBlank()) recipeByUuid[it.uuid] = it }
-        val recipeByPair = HashMap<String, ProductMaterial>()
-        dao.snapshotProductMaterials().forEach { recipeByPair[it.productId.toString() + "|" + (it.materialId ?: "")] = it }
-        productMaterials.forEach { row ->
-            val uuid = row["uuid"].syncStr()
-            val productId = productIdByUuid[row["productUuid"].syncStr()] ?: return@forEach
-            if (uuid.isEmpty()) return@forEach
-            val materialId = materialIdByUuid[row["materialUuid"].syncStr()]
-            val cur = recipeByUuid[uuid]
-                ?: recipeByPair[productId.toString() + "|" + (materialId ?: "")]
-            val next = (cur ?: ProductMaterial(
-                productId = productId,
-                materialId = materialId,
-                materialName = "",
-                uuid = uuid,
-            )).copy(
-                productId = productId,
-                materialId = materialId,
-                materialName = row["materialName"].syncStr(),
-                unit = MaterialUnit.fromId(row["unit"].syncStr()),
-                customUnit = row["customUnit"].syncStr(),
-                quantityMilli = row["quantityMilli"].syncNum(),
-                uuid = uuid,
-                at = row["at"].syncNum(),
-                dirty = row["dirty"].syncNum().toInt(),
-            )
-            if (cur == null) {
-                val id = dao.insertProductMaterialRecord(next)
-                recipeByUuid[uuid] = next.copy(id = id)
-            } else {
-                dao.updateProductMaterialRecord(next)
-                recipeByUuid[uuid] = next
-            }
-        }
-
-        // ---- tag links: the pair is the identity, so the table is rebuilt from the merged set.
-        dao.clearAllProductTags()
-        productTags.forEach { row ->
-            val productId = productIdByUuid[row["productUuid"].syncStr()] ?: return@forEach
-            val tagId = tagIdByUuid[row["tagUuid"].syncStr()] ?: return@forEach
-            dao.insertProductTag(com.example.stockapplication.data.ProductTag(productId, tagId))
-        }
-
-        // ---- sales: append-only, deduped by uuid (docs/SYNC.md §6.6)
-        val orderByUuid = HashMap<String, SaleOrder>()
-        dao.snapshotOrders().forEach { if (it.uuid.isNotBlank()) orderByUuid[it.uuid] = it }
-        orders.forEach { row ->
-            val uuid = row["uuid"].syncStr()
-            if (uuid.isEmpty() || orderByUuid.containsKey(uuid)) return@forEach
-            val wanted = row["orderId"].syncStr().ifBlank { "ORD-" + uuid.take(8) }
-            val orderId = if (dao.findOrder(wanted) == null) wanted else "ORD-" + uuid.take(8)
-            val next = SaleOrder(
-                orderId = orderId,
-                soldAt = row["soldAt"].syncNum(),
-                paymentMethod = runCatching { PaymentMethod.valueOf(row["paymentMethod"].syncStr()) }
-                    .getOrDefault(PaymentMethod.CASH),
-                itemsSubtotalCents = row["itemsSubtotalCents"].syncNum(),
-                promoDiscountCents = row["promoDiscountCents"].syncNum(),
-                promoName = row["promoName"].syncStr(),
-                taxRateBasisPoints = row["taxRateBasisPoints"].syncNum().toInt(),
-                taxCents = row["taxCents"].syncNum(),
-                cardFeeRateBasisPoints = row["cardFeeRateBasisPoints"].syncNum().toInt(),
-                cardFeeFixedCents = row["cardFeeFixedCents"].syncNum(),
-                cardFeeCents = row["cardFeeCents"].syncNum(),
-                totalCents = row["totalCents"].syncNum(),
-                itemCount = row["itemCount"].syncNum().toInt(),
-                note = row["note"].syncStr(),
-                uuid = uuid,
-                at = row["at"].syncNum(),
-                dirty = 0,
-                locationId = row["locationId"].syncStr(),
-            )
-            dao.insertOrderRecord(next)
-            orderByUuid[uuid] = next
-        }
-
-        val lineByUuid = HashSet<String>()
-        dao.snapshotSales().forEach { if (it.uuid.isNotBlank()) lineByUuid.add(it.uuid) }
-        lines.forEach { row ->
-            val uuid = row["uuid"].syncStr()
-            if (uuid.isEmpty() || uuid in lineByUuid) return@forEach
-            val productId = productIdByUuid[row["productUuid"].syncStr()] ?: return@forEach
-            val orderUuid = row["orderUuid"].syncStr()
-            val orderId = orderByUuid[orderUuid]?.orderId ?: ""
-            dao.insertSaleRecord(
-                Sale(
-                    productId = productId,
-                    productName = row["productName"].syncStr(),
-                    barcode = row["barcode"].syncStr(),
-                    quantity = row["quantity"].syncNum().toInt(),
-                    unitPriceCents = row["unitPriceCents"].syncNum(),
-                    soldAt = row["soldAt"].syncNum(),
-                    orderId = orderId,
-                    uuid = uuid,
-                    at = row["at"].syncNum(),
-                    dirty = 0,
-                )
-            )
-            lineByUuid.add(uuid)
-        }
-
-        // ---- requests and their resolved flags
-        val requests = SyncEngine.list(state, "requests").objects()
-        dao.upsertRequests(requests.map { row ->
-            SyncRequest(
-                uuid = row["uuid"].syncStr(),
-                kind = row["kind"].syncStr(),
-                targetUuid = row["targetUuid"].syncStr(),
-                fieldsJson = syncStableStringify(row["fields"] ?: syncObject()),
-                at = row["at"].syncNum(),
-                seq = row["seq"].syncNum(),
-                deviceId = row["deviceId"].syncStr(),
-                locationId = row["locationId"].syncStr(),
-                note = row["note"].syncStr(),
-                resolved = if (row["resolved"].syncTruthy()) 1 else 0,
-                dirty = row["dirty"].syncNum().toInt(),
-            )
-        })
-
-        // ---- tombstones and the per-location stock view
-        dao.clearAllTombstones()
-        SyncEngine.list(state, "tombstones").objects().forEach { row ->
-            dao.insertTombstone(
-                SyncTombstone(
-                    kind = row["kind"].syncStr(),
-                    uuid = row["uuid"].syncStr(),
-                    at = row["at"].syncNum(),
-                    seq = row["seq"].syncNum(),
-                    reason = row["reason"].syncStr(),
-                    dirty = row["dirty"].syncNum().toInt(),
-                )
-            )
-        }
-
-        dao.clearAllLocationStock()
-        val others = SyncEngine.list(state, "stock")
-            .mapNotNull { it as? SyncObject }
-            .filter { it["locationId"].syncStr() != me && it["productUuid"].syncStr().isNotEmpty() }
-            .map {
-                LocationStock(
-                    productUuid = it["productUuid"].syncStr(),
-                    locationId = it["locationId"].syncStr(),
-                    quantity = it["quantity"].syncNum().toInt(),
-                    at = it["at"].syncNum(),
-                    seq = it["seq"].syncNum(),
-                    reason = it["reason"].syncStr(),
-                )
-            }
-        if (others.isNotEmpty()) dao.upsertLocationStock(others)
-
-        // ---- this location's own count: the merged row is the truth for products.quantity
-        SyncEngine.list(state, "stock").objects().forEach { raw ->
-            val row = raw as? SyncObject ?: return@forEach
-            if (row["locationId"].syncStr() != me) return@forEach
-            val product = productByUuid[row["productUuid"].syncStr()] ?: return@forEach
-            dao.updateProductRecord(
-                product.copy(
-                    quantity = row["quantity"].syncNum().toInt(),
-                    stockSeq = row["seq"].syncNum(),
-                    stockAt = maxOf(product.stockAt, row["at"].syncNum()),
-                    stockDirty = row["dirty"].syncNum().toInt(),
-                )
-            )
-        }
-
-        // ---- image index
-        val images = SyncEngine.list(state, "images").objects()
-        dao.clearAllSyncImages()
-        dao.upsertSyncImages(images.mapNotNull { raw ->
-            val row = raw as? SyncObject ?: return@mapNotNull null
-            val hash = row["hash"].syncStr()
-            if (hash.isEmpty()) return@mapNotNull null
-            SyncImage(
-                hash = hash,
-                ext = row["ext"].syncStr().ifEmpty { "jpg" },
-                bytes = row["bytes"].syncNum(),
-                at = row["at"].syncNum(),
-                seq = row["seq"].syncNum(),
-                dirty = row["dirty"].syncNum().toInt(),
-            )
-        })
+        val categoryIdByUuid = applyCategories(categories, preferredCategories)
+        val tagIdByUuid = applyTags(tags, preferredTags)
+        val providerIdByUuid = applyProviders(providers, preferredProviders)
+        val materialIdByUuid = applyMaterials(materials, preferredMaterials)
+        val (productIdByUuid, productUuidByUuid) = applyProducts(products, categoryIdByUuid, preferredProducts)
+        applyPromos(promos, categoryIdByUuid, productIdByUuid)
+        val entryIdByUuid = applyEntries(entries, providerIdByUuid)
+        rebuildEntryLines(entryLines, entryIdByUuid, materialIdByUuid)
+        rebuildRecipes(productMaterials, productIdByUuid, materialIdByUuid)
+        rebuildTagLinks(productTags, productIdByUuid, tagIdByUuid)
+        val orderByUuid = applyOrders(orders)
+        applySales(lines, productIdByUuid, orderByUuid)
+        applyRequestsAndTombstones(state)
+        applyStock(state, me, productIdByUuid, productUuidByUuid)
+        applyImages(state)
     }
 
     // ------------------------------------------------------------------ sub proposals

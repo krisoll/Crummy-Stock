@@ -164,6 +164,327 @@ class SyncBridgeTest {
         assertEquals(0, after.dirty)
         assertTrue(after.uuid.isNotBlank())
     }
+
+    @Test
+    fun `applyState adopts a local category with the same name instead of failing`() = runBlocking {
+        val localCategoryId = dao.insertCategoryRecord(Category(name = "Drinks", uuid = "cat-local"))
+        val productId = dao.insertProductRecord(
+            Product(
+                barcode = "B1", name = "Water", quantity = 3,
+                categoryId = localCategoryId, uuid = "prod-1",
+            )
+        )
+        val state = SyncEngine.emptyState()
+        SyncEngine.list(state, "categories").add(
+            syncObjectOf("uuid" to "cat-local", "at" to 1L, "dirty" to 0L, "name" to "Drinks")
+        )
+        SyncEngine.list(state, "categories").add(
+            syncObjectOf("uuid" to "cat-hub", "at" to 10L, "dirty" to 0L, "name" to "Drinks")
+        )
+        SyncEngine.list(state, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-1", "at" to 10L, "dirty" to 0L,
+                "name" to "Water", "barcode" to "B1", "priceCents" to 100L,
+                "categoryUuid" to "cat-hub", "imageHash" to "",
+            )
+        )
+        SyncEngine.list(state, "stock").add(
+            syncObjectOf(
+                "productUuid" to "prod-1", "locationId" to config.locationId,
+                "quantity" to 7L, "at" to 10L, "seq" to 1L, "reason" to "", "dirty" to 0L,
+            )
+        )
+        val hubState = SyncEngine.emptyState()
+        SyncEngine.list(hubState, "categories").add(
+            syncObjectOf("uuid" to "cat-hub", "at" to 10L, "dirty" to 0L, "name" to "Drinks")
+        )
+        SyncEngine.list(hubState, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-1", "at" to 10L, "dirty" to 0L,
+                "name" to "Water", "barcode" to "B1", "priceCents" to 100L,
+                "categoryUuid" to "cat-hub", "imageHash" to "",
+            )
+        )
+
+        db.withTransaction { bridge.applyState(state, config, hubState) }
+
+        val category = dao.snapshotCategories().single()
+        assertEquals("cat-hub", category.uuid)
+        val product = dao.findById(productId)!!
+        assertEquals(category.id, product.categoryId)
+        assertEquals(7, product.quantity)
+    }
+
+    @Test
+    fun `applyState merges duplicate hub names and barcodes into aliases`() = runBlocking {
+        val state = SyncEngine.emptyState()
+        SyncEngine.list(state, "categories").add(
+            syncObjectOf("uuid" to "cat-a", "at" to 10L, "dirty" to 0L, "name" to "Drinks")
+        )
+        SyncEngine.list(state, "categories").add(
+            syncObjectOf("uuid" to "cat-b", "at" to 11L, "dirty" to 0L, "name" to "Drinks")
+        )
+        SyncEngine.list(state, "tags").add(
+            syncObjectOf("uuid" to "tag-a", "at" to 10L, "dirty" to 0L, "name" to "cold")
+        )
+        SyncEngine.list(state, "tags").add(
+            syncObjectOf("uuid" to "tag-b", "at" to 11L, "dirty" to 0L, "name" to "cold")
+        )
+        SyncEngine.list(state, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-a", "at" to 10L, "dirty" to 0L,
+                "name" to "Water A", "barcode" to "B1", "priceCents" to 100L,
+                "categoryUuid" to "cat-a", "imageHash" to "",
+            )
+        )
+        SyncEngine.list(state, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-b", "at" to 11L, "dirty" to 0L,
+                "name" to "Water B", "barcode" to "B2", "priceCents" to 200L,
+                "categoryUuid" to "cat-b", "imageHash" to "",
+            )
+        )
+        SyncEngine.list(state, "productTags").add(
+            syncObjectOf("uuid" to "prod-a|tag-a", "at" to 0L, "dirty" to 0L, "productUuid" to "prod-a", "tagUuid" to "tag-a")
+        )
+        SyncEngine.list(state, "productTags").add(
+            syncObjectOf("uuid" to "prod-b|tag-b", "at" to 0L, "dirty" to 0L, "productUuid" to "prod-b", "tagUuid" to "tag-b")
+        )
+
+        db.withTransaction { bridge.applyState(state, config) }
+
+        val category = dao.snapshotCategories().single()
+        val tag = dao.snapshotTags().single()
+        val products = dao.snapshotProducts()
+        assertEquals(2, products.size)
+        assertTrue(products.all { it.categoryId == category.id })
+        assertEquals(2, dao.snapshotProductTags().size)
+        assertTrue(dao.snapshotProductTags().all { it.tagId == tag.id })
+    }
+
+    @Test
+    fun `applyState gives a blank hub barcode one stable local value`() = runBlocking {
+        val state = SyncEngine.emptyState()
+        SyncEngine.list(state, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-no-code", "at" to 10L, "dirty" to 0L,
+                "name" to "Unlabelled", "barcode" to "", "priceCents" to 100L,
+                "categoryUuid" to "", "imageHash" to "",
+            )
+        )
+
+        db.withTransaction { bridge.applyState(state, config) }
+        val first = dao.snapshotProducts().single().barcode
+        db.withTransaction { bridge.applyState(state, config) }
+        val second = dao.snapshotProducts().single().barcode
+
+        assertTrue(first.isNotBlank())
+        assertEquals(first, second)
+    }
+
+    @Test
+    fun `applyState keeps a local row when one hub duplicate already has its uuid`() = runBlocking {
+        val localId = dao.insertCategoryRecord(Category(name = "Drinks", uuid = "cat-a"))
+        val state = SyncEngine.emptyState()
+        SyncEngine.list(state, "categories").add(
+            syncObjectOf("uuid" to "cat-a", "at" to 10L, "dirty" to 0L, "name" to "Drinks")
+        )
+        SyncEngine.list(state, "categories").add(
+            syncObjectOf("uuid" to "cat-b", "at" to 11L, "dirty" to 0L, "name" to "Drinks")
+        )
+        SyncEngine.list(state, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-a", "at" to 10L, "dirty" to 0L,
+                "name" to "Water A", "barcode" to "B1", "priceCents" to 100L,
+                "categoryUuid" to "cat-a", "imageHash" to "",
+            )
+        )
+        SyncEngine.list(state, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-b", "at" to 11L, "dirty" to 0L,
+                "name" to "Water B", "barcode" to "B2", "priceCents" to 200L,
+                "categoryUuid" to "cat-b", "imageHash" to "",
+            )
+        )
+
+        db.withTransaction { bridge.applyState(state, config, state) }
+
+        val category = dao.snapshotCategories().single()
+        assertEquals(localId, category.id)
+        assertEquals("cat-a", category.uuid)
+        assertTrue(dao.snapshotProducts().all { it.categoryId == localId })
+    }
+
+    @Test
+    fun `applyState adopts a local product whose barcode the hub also uses`() = runBlocking {
+        val localId = dao.insertProductRecord(
+            Product(barcode = "B1", name = "Local water", quantity = 5, uuid = "prod-local")
+        )
+        val state = SyncEngine.emptyState()
+        SyncEngine.list(state, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-local", "at" to 1L, "dirty" to 0L,
+                "name" to "Local water", "barcode" to "B1", "priceCents" to 100L,
+                "categoryUuid" to "", "imageHash" to "",
+            )
+        )
+        SyncEngine.list(state, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-hub", "at" to 10L, "dirty" to 0L,
+                "name" to "Hub water", "barcode" to "B1", "priceCents" to 300L,
+                "categoryUuid" to "", "imageHash" to "",
+            )
+        )
+        SyncEngine.list(state, "stock").add(
+            syncObjectOf(
+                "productUuid" to "prod-hub", "locationId" to config.locationId,
+                "quantity" to 9L, "at" to 10L, "seq" to 1L, "reason" to "", "dirty" to 0L,
+            )
+        )
+        val hubState = SyncEngine.emptyState()
+        SyncEngine.list(hubState, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-hub", "at" to 10L, "dirty" to 0L,
+                "name" to "Hub water", "barcode" to "B1", "priceCents" to 300L,
+                "categoryUuid" to "", "imageHash" to "",
+            )
+        )
+
+        db.withTransaction { bridge.applyState(state, config, hubState) }
+
+        val product = dao.snapshotProducts().single()
+        assertEquals(localId, product.id)
+        assertEquals("prod-hub", product.uuid)
+        assertEquals("Hub water", product.name)
+        assertEquals(9, product.quantity)
+    }
+
+    @Test
+    fun `applyState swaps two category names without tripping the unique index`() = runBlocking {
+        dao.insertCategoryRecord(Category(name = "Drinks", uuid = "cat-1"))
+        dao.insertCategoryRecord(Category(name = "Food", uuid = "cat-2"))
+        val state = SyncEngine.emptyState()
+        SyncEngine.list(state, "categories").add(
+            syncObjectOf("uuid" to "cat-1", "at" to 20L, "dirty" to 0L, "name" to "Food")
+        )
+        SyncEngine.list(state, "categories").add(
+            syncObjectOf("uuid" to "cat-2", "at" to 21L, "dirty" to 0L, "name" to "Drinks")
+        )
+
+        db.withTransaction { bridge.applyState(state, config) }
+
+        val byUuid = dao.snapshotCategories().associateBy { it.uuid }
+        assertEquals("Food", byUuid.getValue("cat-1").name)
+        assertEquals("Drinks", byUuid.getValue("cat-2").name)
+    }
+
+    @Test
+    fun `applyState collapses duplicate hub barcodes and still applies their stock`() = runBlocking {
+        val state = SyncEngine.emptyState()
+        SyncEngine.list(state, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-a", "at" to 10L, "dirty" to 0L,
+                "name" to "Water", "barcode" to "B1", "priceCents" to 100L,
+                "categoryUuid" to "", "imageHash" to "",
+            )
+        )
+        SyncEngine.list(state, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-b", "at" to 11L, "dirty" to 0L,
+                "name" to "Water duplicate", "barcode" to "B1", "priceCents" to 120L,
+                "categoryUuid" to "", "imageHash" to "",
+            )
+        )
+        SyncEngine.list(state, "stock").add(
+            syncObjectOf(
+                "productUuid" to "prod-b", "locationId" to config.locationId,
+                "quantity" to 4L, "at" to 11L, "seq" to 1L, "reason" to "", "dirty" to 0L,
+            )
+        )
+
+        db.withTransaction { bridge.applyState(state, config) }
+
+        val product = dao.snapshotProducts().single()
+        assertEquals("prod-a", product.uuid)
+        assertEquals("B1", product.barcode)
+        assertEquals(4, product.quantity)
+    }
+
+    @Test
+    fun `applyState merges duplicate supplier material and recipe rows by their local keys`() = runBlocking {
+        val state = SyncEngine.emptyState()
+        SyncEngine.list(state, "providers").add(
+            syncObjectOf("uuid" to "prov-a", "at" to 10L, "dirty" to 0L, "name" to "Paper Co", "phone" to "", "address" to "", "notes" to "")
+        )
+        SyncEngine.list(state, "providers").add(
+            syncObjectOf("uuid" to "prov-b", "at" to 11L, "dirty" to 0L, "name" to "Paper Co", "phone" to "", "address" to "", "notes" to "")
+        )
+        SyncEngine.list(state, "materials").add(
+            syncObjectOf(
+                "uuid" to "mat-a", "at" to 10L, "dirty" to 0L, "name" to "Ink",
+                "unit" to "LITRE", "customUnit" to "", "stock" to 5L, "lowStockThreshold" to 1L, "notes" to "",
+            )
+        )
+        SyncEngine.list(state, "materials").add(
+            syncObjectOf(
+                "uuid" to "mat-b", "at" to 11L, "dirty" to 0L, "name" to "Ink",
+                "unit" to "LITRE", "customUnit" to "", "stock" to 7L, "lowStockThreshold" to 1L, "notes" to "",
+            )
+        )
+        SyncEngine.list(state, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-1", "at" to 10L, "dirty" to 0L,
+                "name" to "Standee", "barcode" to "B1", "priceCents" to 500L,
+                "categoryUuid" to "", "imageHash" to "",
+            )
+        )
+        SyncEngine.list(state, "materialEntries").add(
+            syncObjectOf(
+                "uuid" to "entry-1", "at" to 10L, "dirty" to 0L, "entryId" to "E1",
+                "providerUuid" to "prov-b", "providerName" to "Paper Co", "purchasedAt" to 10L,
+                "reference" to "", "note" to "", "totalCents" to 100L, "lineCount" to 2L,
+            )
+        )
+        SyncEngine.list(state, "materialEntryLines").add(
+            syncObjectOf(
+                "uuid" to "line-a", "at" to 10L, "dirty" to 0L, "entryUuid" to "entry-1",
+                "materialUuid" to "mat-a", "materialName" to "Ink", "unit" to "LITRE",
+                "customUnit" to "", "quantity" to 2L, "unitCostCents" to 50L,
+            )
+        )
+        SyncEngine.list(state, "materialEntryLines").add(
+            syncObjectOf(
+                "uuid" to "line-b", "at" to 11L, "dirty" to 0L, "entryUuid" to "entry-1",
+                "materialUuid" to "mat-b", "materialName" to "Ink", "unit" to "LITRE",
+                "customUnit" to "", "quantity" to 3L, "unitCostCents" to 60L,
+            )
+        )
+        SyncEngine.list(state, "productMaterials").add(
+            syncObjectOf(
+                "uuid" to "recipe-a", "at" to 10L, "dirty" to 0L, "productUuid" to "prod-1",
+                "materialUuid" to "mat-a", "materialName" to "Ink", "unit" to "LITRE",
+                "customUnit" to "", "quantityMilli" to 10L,
+            )
+        )
+        SyncEngine.list(state, "productMaterials").add(
+            syncObjectOf(
+                "uuid" to "recipe-b", "at" to 11L, "dirty" to 0L, "productUuid" to "prod-1",
+                "materialUuid" to "mat-b", "materialName" to "Ink", "unit" to "LITRE",
+                "customUnit" to "", "quantityMilli" to 20L,
+            )
+        )
+
+        db.withTransaction { bridge.applyState(state, config) }
+
+        val provider = dao.snapshotProviders().single()
+        val material = dao.snapshotMaterials().single()
+        val entry = dao.snapshotMaterialEntries().single()
+        assertEquals(provider.id, entry.providerId)
+        assertEquals(1, dao.snapshotMaterialEntryLines().size)
+        assertEquals(material.id, dao.snapshotMaterialEntryLines().single().materialId)
+        assertEquals(1, dao.snapshotProductMaterials().size)
+        assertEquals(material.id, dao.snapshotProductMaterials().single().materialId)
+    }
 }
 
 private fun SyncObject.catalogRow(key: String, uuid: String): SyncObject? =
