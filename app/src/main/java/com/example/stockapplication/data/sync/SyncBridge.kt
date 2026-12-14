@@ -1141,8 +1141,12 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
      * a previous one. Products with no events keep their existing count, which is what lets a v13
      * database open before its one-time opening balance is written.
      */
-    private suspend fun applyStockEvents(rows: List<SyncObject>) {
+    private suspend fun applyStockEvents(
+        rows: List<SyncObject>,
+        productUuidByUuid: Map<String, String> = emptyMap(),
+    ) {
         if (rows.isEmpty()) return
+        fun canonical(productUuid: String): String = productUuidByUuid[productUuid] ?: productUuid
         val stored = dao.snapshotStockEvents().associateBy { it.uuid }
         val incoming = ArrayList<StockEvent>()
         rows.forEach { row ->
@@ -1150,7 +1154,7 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
             if (uuid.isEmpty()) return@forEach
             val event = StockEvent(
                 uuid = uuid,
-                productUuid = row["productUuid"].syncStr(),
+                productUuid = canonical(row["productUuid"].syncStr()),
                 poolId = row["poolId"].syncStr(),
                 delta = row["delta"].syncNum().toInt(),
                 reason = row["reason"].syncStr(),
@@ -1168,15 +1172,30 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
             val current = stored[uuid]
             if (current == null) {
                 incoming += event
-            } else if (event.conflicted != 0 && current.conflicted == 0) {
-                dao.setStockEventConflicted(uuid, 1)
+            } else {
+                if (current.conflicted == 0 && event.conflicted != 0) {
+                    dao.setStockEventConflicted(uuid, 1)
+                }
+                if (current.dirty != 0 && current.productUuid != event.productUuid) {
+                    incoming += current.copy(productUuid = event.productUuid)
+                }
             }
         }
         if (incoming.isNotEmpty()) dao.upsertStockEvents(incoming)
+        /* A duplicate product merged into its canonical row must not publish its unpushed event
+           under the dead alias uuid; other devices may not know that alias. */
+        dao.snapshotStockEvents().forEach { event ->
+            if (event.dirty != 0) {
+                val canonicalUuid = canonical(event.productUuid)
+                if (canonicalUuid != event.productUuid) {
+                    dao.upsertStockEvent(event.copy(productUuid = canonicalUuid))
+                }
+            }
+        }
 
         val products = dao.snapshotProducts().associateBy { it.uuid }
         dao.snapshotStockEvents()
-            .groupBy { it.productUuid }
+            .groupBy { canonical(it.productUuid) }
             .forEach { (productUuid, events) ->
                 val product = products[productUuid] ?: return@forEach
                 val ledger = StockLedger.materialize(0, events)
@@ -1296,7 +1315,7 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
         applySales(lines, productIdByUuid, orderByUuid)
         applyRequestsAndTombstones(state)
         applyStock(state, me, productIdByUuid, productUuidByUuid)
-        applyStockEvents(SyncEngine.list(state, "stockEvents").objects())
+        applyStockEvents(SyncEngine.list(state, "stockEvents").objects(), productUuidByUuid)
         applyImages(state)
     }
 

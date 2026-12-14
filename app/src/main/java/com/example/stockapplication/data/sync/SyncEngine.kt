@@ -102,7 +102,7 @@ object SyncEngine {
 
     fun list(state: SyncObject, key: String): SyncArray = when (key) {
         "stock" -> state.syncRows("stock")
-        "stockEvents" -> state.syncRowsOrEmpty("stockEvents")
+        "stockEvents" -> state.syncRows("stockEvents")
         "requests" -> state.syncRows("requests")
         "images" -> state.syncRows("images")
         "tombstones" -> state.syncRows("tombstones")

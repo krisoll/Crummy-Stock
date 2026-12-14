@@ -488,6 +488,43 @@ class SyncBridgeTest {
     }
 
     @Test
+    fun `applyState collapses duplicate hub barcodes and combines their stock events`() = runBlocking {
+        val state = SyncEngine.emptyState()
+        SyncEngine.list(state, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-a", "at" to 10L, "dirty" to 0L,
+                "name" to "Water", "barcode" to "B1", "priceCents" to 100L,
+                "categoryUuid" to "", "imageHash" to "",
+            )
+        )
+        SyncEngine.list(state, "products").add(
+            syncObjectOf(
+                "uuid" to "prod-b", "at" to 11L, "dirty" to 0L,
+                "name" to "Water duplicate", "barcode" to "B1", "priceCents" to 120L,
+                "categoryUuid" to "", "imageHash" to "",
+            )
+        )
+        listOf("prod-a" to 7L, "prod-b" to 3L).forEachIndexed { index, (product, delta) ->
+            SyncEngine.list(state, "stockEvents").add(
+                syncObjectOf(
+                    "uuid" to "evt-$index", "productUuid" to product, "poolId" to "pool-1",
+                    "delta" to delta, "reason" to "opening", "kind" to "delta",
+                    "baseSeq" to 0L, "baseAt" to 0L, "deviceId" to "dev-a", "sourceUuid" to "",
+                    "at" to 1L, "seq" to 1L, "dirty" to 0L, "conflicted" to 0L,
+                )
+            )
+        }
+
+        db.withTransaction { bridge.applyState(state, config) }
+
+        val product = dao.snapshotProducts().single()
+        assertEquals("prod-a", product.uuid)
+        assertEquals("B1", product.barcode)
+        assertEquals(10, product.quantity)
+        assertTrue(dao.snapshotStockEvents().all { it.productUuid == "prod-a" })
+    }
+
+    @Test
     fun `applyState merges duplicate supplier material and recipe rows by their local keys`() = runBlocking {
         val state = SyncEngine.emptyState()
         SyncEngine.list(state, "providers").add(
