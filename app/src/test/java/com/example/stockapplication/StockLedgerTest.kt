@@ -77,14 +77,26 @@ class StockLedgerTest {
     @Test
     fun `a stocktake is flagged when a pushed change is newer than its base revision`() {
         val count = event(
+            "count-1", delta = 7, at = 10, seq = 6,
+            kind = StockEventKind.STOCKTAKE, baseSeq = 4, baseAt = 9,
+        )
+        val laterSale = event("sale-later", -1, at = 11, seq = 5)
+        val result = StockLedger.materialize(3, listOf(count, laterSale))
+        assertEquals(2, result.quantity)
+        assertEquals(1, result.conflicts.size)
+        assertEquals("count-1", result.conflicts.single().uuid)
+    }
+
+    @Test
+    fun `a movement pushed after the stocktake applies on top without flagging it`() {
+        val count = event(
             "count-1", delta = 7, at = 10, seq = 5,
             kind = StockEventKind.STOCKTAKE, baseSeq = 4, baseAt = 9,
         )
         val laterSale = event("sale-later", -1, at = 11, seq = 6)
         val result = StockLedger.materialize(3, listOf(count, laterSale))
-        assertEquals(2, result.quantity)
-        assertEquals(1, result.conflicts.size)
-        assertEquals("count-1", result.conflicts.single().uuid)
+        assertEquals(9, result.quantity)
+        assertTrue(result.conflicts.isEmpty())
     }
 
     @Test
@@ -143,11 +155,11 @@ class StockLedgerTest {
     @Test
     fun `events apply in revision order when timestamps disagree`() {
         val count = event(
-            "count-1", delta = 7, at = 1, seq = 5,
+            "count-1", delta = 7, at = 1, seq = 6,
             kind = StockEventKind.STOCKTAKE, baseSeq = 4, baseAt = 0,
         )
-        val laterSale = event("sale-later", -1, at = 0, seq = 6)
-        // seq 6 is after the count's base even though its wall clock is older.
+        val laterSale = event("sale-later", -1, at = 0, seq = 5)
+        // seq 5 happened before the count's own seq 6 even though its wall clock is older.
         val result = StockLedger.materialize(3, listOf(count, laterSale))
         assertEquals(2, result.quantity)
         assertEquals("count-1", result.conflicts.single().uuid)

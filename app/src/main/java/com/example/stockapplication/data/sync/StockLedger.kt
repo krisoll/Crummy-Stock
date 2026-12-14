@@ -57,14 +57,24 @@ object StockLedger {
     fun isStocktakeStale(event: StockEvent, allEvents: Iterable<StockEvent>): Boolean {
         if (event.kind != StockEventKind.STOCKTAKE) return false
         return allEvents.any { other ->
-            other.uuid != event.uuid &&
-                other.productUuid == event.productUuid &&
-                other.conflicted == 0 &&
+            if (other.uuid == event.uuid ||
+                other.productUuid != event.productUuid ||
+                other.conflicted != 0 ||
                 /* An opening/migration event is the baseline the count already includes, not a
                    change that happened after the count began. */
-                other.reason != "opening" &&
-                other.reason != "migration" &&
-                (other.seq > event.baseSeq || (other.seq == 0L && other.at > event.baseAt))
+                other.reason == "opening" ||
+                other.reason == "migration"
+            ) {
+                return@any false
+            }
+            if (other.seq == 0L) {
+                /* An unpushed local movement made after the count began still conflicts. */
+                other.at > event.baseAt
+            } else {
+                /* Only a revision between the stocktake's base and its own position was
+                   concurrent. Events pushed after the stocktake apply on top of it. */
+                (event.seq == 0L || other.seq < event.seq) && other.seq > event.baseSeq
+            }
         }
     }
 
