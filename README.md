@@ -155,7 +155,7 @@ Automatic updates depend on releases being signed with the same key and carrying
 **Config → Sync between devices** turns a phone into either the main inventory or a branch. The
 hub is a private GitHub repository (a fine-grained token with Contents read and write) or a shared
 folder you pick. Nothing is uploaded until you press **Sync now**; the optional launch prompt never
-syncs on its own.
+syncs on its own. An empty GitHub repository is fine: the first Main sync creates the hub branch.
 
 The main inventory owns products, prices, categories, promos and photos. A branch owns its stock
 and sales; its catalogue edits reach main as requests to apply. Product photos travel by content

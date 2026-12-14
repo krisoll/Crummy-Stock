@@ -101,9 +101,14 @@ internal class GitHubTransport(
             treeSha = (commit.get("tree") as? SyncObject)?.get("sha").syncStr().orEmpty()
         } else {
             val error = ref.exceptionOrNull()
-            if (error !is HttpStatusException || error.status != 404) throw error ?: IOException("GitHub refused the request.")
-            head = ""
-            treeSha = ""
+            if (error is EmptyRepositoryException || (error is HttpStatusException && error.status == 404)) {
+                // Empty repository, or a branch that does not exist yet. The first main sync
+                // creates the root commit and the branch ref; a sub gets newHub()'s error.
+                head = ""
+                treeSha = ""
+            } else {
+                throw error ?: IOException("GitHub refused the request.")
+            }
         }
         Session(owner, name, branch, encoded, head, treeSha)
     }
@@ -269,6 +274,11 @@ internal class GitHubTransport(
 
 internal class HttpStatusException(val status: Int, message: String) : IOException(message)
 
+/** The repository exists but has no commits; the first main sync creates the root commit. */
+internal class EmptyRepositoryException : IOException(
+    "The hub repository is empty. The main inventory should sync first."
+)
+
 /**
  * GitHub uses 409/422 for several unrelated failures. A moved ref is retryable; a protected
  * branch, a ruleset, a required review, or a validation error is not, and retrying it just
@@ -278,6 +288,12 @@ private fun githubPushFailure(status: Int, bytes: ByteArray): IOException {
     val message = runCatching {
         (syncParseJson(String(bytes, Charsets.UTF_8)) as? SyncObject)?.get("message").syncStr()
     }.getOrNull().orEmpty()
+
+    // An empty repository is not a conflict: there is no branch to move yet. The main device
+    // bootstraps it; a sub gets a clear "sync the main first" error from newHub().
+    if (status == 409 && message.contains("empty", ignoreCase = true)) {
+        return EmptyRepositoryException()
+    }
 
     val retryable = status == 409 || (
         status == 422 && (

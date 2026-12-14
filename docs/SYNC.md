@@ -7,7 +7,8 @@ manual: nothing is uploaded until you press **Sync now**.
 
 1. Choose a hub:
    - **GitHub repository** — create a private repository and a fine-grained token with
-     **Contents: read and write** on it. Enter the owner/repository, branch, and token.
+     **Contents: read and write** on it. Enter the owner/repository, branch, and token. An
+     empty repository is fine: the first Main sync creates the hub branch.
    - **Shared folder** — pick a folder on storage both devices can reach (a synced cloud folder,
      network share, or SD card). The folder must be writable on every device that uses it.
 2. On the main phone, open **Config → Sync between devices**, enable sync, choose **Main
@@ -51,6 +52,8 @@ so a merge never depends on the phone's clock or on local integer ids.
 
 - The first device to sync must be Main. A device joining an existing hub is treated as a
   Branch, even if its saved role still says Main; the hub's main location is authoritative.
+- An empty GitHub repository is bootstrapped by the first Main sync. A sub cannot bootstrap
+  one; it must wait for Main to sync first.
 - “The hub changed while pushing” means another device committed first and the app is
   retrying. Wait for the other sync to finish and press **Sync now** again. The app retries up
   to six times with a short backoff.
