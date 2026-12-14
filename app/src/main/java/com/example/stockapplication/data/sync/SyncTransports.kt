@@ -242,7 +242,7 @@ internal class GitHubTransport(
                     status == 401 -> throw IOException("The token was rejected. Check it in GitHub and try again.", )
                     status == 403 -> throw IOException("GitHub refused access (403). The token needs Contents read and write on this repository.")
                     status == 404 -> throw HttpStatusException(404, "Repository or file not found (404).")
-                    status == 409 || status == 422 -> throw SyncConflictException("The hub changed while pushing.")
+                    status == 409 || status == 422 -> throw githubPushFailure(status, bytes)
                     else -> throw HttpStatusException(status, "HTTP $status" + errorMessage(bytes))
                 }
             } finally {
@@ -268,6 +268,36 @@ internal class GitHubTransport(
 }
 
 internal class HttpStatusException(val status: Int, message: String) : IOException(message)
+
+/**
+ * GitHub uses 409/422 for several unrelated failures. A moved ref is retryable; a protected
+ * branch, a ruleset, a required review, or a validation error is not, and retrying it just
+ * hides the real reason behind "The hub changed while pushing.".
+ */
+private fun githubPushFailure(status: Int, bytes: ByteArray): IOException {
+    val message = runCatching {
+        (syncParseJson(String(bytes, Charsets.UTF_8)) as? SyncObject)?.get("message").syncStr()
+    }.getOrNull().orEmpty()
+
+    val retryable = status == 409 || (
+        status == 422 && (
+            message.isBlank() ||
+                message.contains("fast forward", ignoreCase = true) ||
+                message.contains("reference update", ignoreCase = true) ||
+                message.contains("ref update", ignoreCase = true) ||
+                message.contains("already exists", ignoreCase = true)
+            )
+        )
+
+    return if (retryable) {
+        SyncConflictException("The hub changed while pushing.")
+    } else {
+        IOException(
+            "GitHub refused the push: ${message.ifBlank { "HTTP $status" }}. " +
+                "Use an unprotected private repository and a branch that allows direct pushes."
+        )
+    }
+}
 
 // ---------------------------------------------------------------------- GitHub HTTP
 
@@ -307,7 +337,7 @@ private suspend fun githubResponse(
             status == 401 -> throw IOException("The token was rejected. Check it in GitHub and try again.")
             status == 403 -> throw IOException("GitHub refused access (403). The token needs Contents read and write on this repository.")
             status == 404 -> throw HttpStatusException(404, "Repository or file not found (404).")
-            status == 409 || status == 422 -> throw SyncConflictException("The hub changed while pushing.")
+            status == 409 || status == 422 -> throw githubPushFailure(status, bytes)
             else -> throw HttpStatusException(status, "HTTP $status" + githubErrorMessage(bytes))
         }
     } finally {

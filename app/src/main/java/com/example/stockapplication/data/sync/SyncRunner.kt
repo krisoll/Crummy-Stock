@@ -10,7 +10,10 @@ import com.example.stockapplication.data.SyncLocation
 import com.example.stockapplication.data.SyncRequest
 import com.example.stockapplication.data.SyncTombstone
 import com.example.stockapplication.data.SyncRoleMain
+import com.example.stockapplication.data.SyncRoleSub
 import com.example.stockapplication.data.sync.SyncEngine.Me
+import kotlinx.coroutines.delay
+import kotlin.random.Random
 
 /** How much of a session the user asked for. Pull never writes to the hub. */
 enum class SyncMode { SYNC, PULL, FULL }
@@ -95,9 +98,15 @@ internal class SyncRunner(
                 )
             } catch (conflict: SyncConflictException) {
                 if (++attempt >= SyncEngine.PUSH_TRIES) throw conflict
+                // Another device committed while this one was uploading. Back off so a slow
+                // initial upload can finish; immediate retries all land inside the same window.
+                delay(backoffMillis(attempt))
             }
         }
     }
+
+    private fun backoffMillis(attempt: Int): Long =
+        (500L shl (attempt - 1)).coerceAtMost(8_000L) + Random.nextLong(0L, 300L)
 
     private suspend fun transport(): SyncTransport =
         if (config.transport == SyncTransportKind.FOLDER) FolderTransport(context, config)
@@ -225,8 +234,9 @@ internal class SyncRunner(
     /** Main is whoever `hub.json` says owns the catalogue; the role follows the hub, not the phone. */
     private fun adopt(hub: SyncObject) {
         val mainLocation = hub["mainLocation"].syncStr()
-        if (mainLocation.isNotEmpty() && mainLocation == config.locationId && config.role != SyncRoleMain) {
-            config = config.copy(role = SyncRoleMain)
+        if (mainLocation.isNotEmpty()) {
+            val role = if (mainLocation == config.locationId) SyncRoleMain else SyncRoleSub
+            if (config.role != role) config = config.copy(role = role)
         }
         if (hub["hubId"].syncStr().isNotEmpty()) config = config.copy(hubId = hub["hubId"].syncStr())
     }

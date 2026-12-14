@@ -1051,7 +1051,7 @@
     <string name="sync_role">Role</string>
     <string name="sync_role_main">Main inventory</string>
     <string name="sync_role_sub">Branch</string>
-    <string name="sync_role_hint">The main inventory owns products, prices, categories, promos and photos. A branch owns its stock and sales; its catalogue edits reach main as requests.</string>
+    <string name="sync_role_hint">The main inventory owns products, prices, categories, promos and photos. A branch owns its stock and sales; its catalogue edits reach main as requests. An existing hub keeps its main location, so a joining device becomes a branch.</string>
     <string name="sync_location_name">Location name</string>
     <string name="sync_device_name">This device</string>
     <string name="sync_identity">Location %1$s · device %2$s</string>

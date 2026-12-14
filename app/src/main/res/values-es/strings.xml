@@ -1042,7 +1042,7 @@
     <string name="sync_role">Rol</string>
     <string name="sync_role_main">Inventario principal</string>
     <string name="sync_role_sub">Sucursal</string>
-    <string name="sync_role_hint">El inventario principal es dueño de productos, precios, categorías, promociones y fotos. Una sucursal es dueña de su stock y sus ventas; sus cambios de catálogo llegan al principal como solicitudes.</string>
+    <string name="sync_role_hint">El inventario principal es dueño de productos, precios, categorías, promociones y fotos. Una sucursal es dueña de su stock y sus ventas; sus cambios de catálogo llegan al principal como solicitudes. Un hub existente conserva su local principal, así que un dispositivo que se une queda como sucursal.</string>
     <string name="sync_location_name">Nombre del local</string>
     <string name="sync_device_name">Este dispositivo</string>
     <string name="sync_identity">Local %1$s · dispositivo %2$s</string>

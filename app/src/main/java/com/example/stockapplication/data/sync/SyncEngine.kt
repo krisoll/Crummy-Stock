@@ -31,7 +31,7 @@ object SyncEngine {
     const val FMT_SNAPSHOT = "crummystock.snapshot"
     const val TOMBSTONE_AGE_MS = 400L * 86400000L
     const val MAX_REVS = 200
-    const val PUSH_TRIES = 4
+    const val PUSH_TRIES = 6
     const val LOCK_AGE_MS = 60000L
 
     /** The ten collections a main rev can publish, each with the delete-kind name it answers to. */

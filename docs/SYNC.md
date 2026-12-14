@@ -47,6 +47,16 @@ so a merge never depends on the phone's clock or on local integer ids.
 - The app talks directly to GitHub or to the folder you chose. There is no CrummyStock server.
 - Use a **private** repository. Anyone who can read the repository can read the shop data in it.
 
+## Troubleshooting
+
+- The first device to sync must be Main. A device joining an existing hub is treated as a
+  Branch, even if its saved role still says Main; the hub's main location is authoritative.
+- “The hub changed while pushing” means another device committed first and the app is
+  retrying. Wait for the other sync to finish and press **Sync now** again. The app retries up
+  to six times with a short backoff.
+- If it still fails after that, the hub branch is usually protected or requires pull
+  requests/signed commits. Use an unprotected private repository and branch for the hub.
+
 ## Removing sync
 
 - **Forget hub** on a device removes its local sync configuration and token; it does not delete the

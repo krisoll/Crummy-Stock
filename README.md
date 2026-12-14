@@ -162,6 +162,13 @@ and sales; its catalogue edits reach main as requests to apply. Product photos t
 hash, so the same picture is stored once and never uploaded twice. The GitHub access token is kept
 in a separate private preference file, excluded from Android backup and from CrummyStock backups.
 
+The first device to sync must be the main inventory. A device joining an existing hub is treated
+as a branch even if its saved role still says Main; the hub's main location is authoritative. If a
+sync reports “The hub changed while pushing”, it is retrying because another device committed
+first: wait for that sync to finish and press **Sync now** again. A persistent failure usually
+means the hub branch is protected or requires pull requests/signed commits — use an unprotected
+private repository and branch for the hub.
+
 ## Architecture
 
 The app is a single-module Compose application with a deliberately small dependency set:
