@@ -94,6 +94,8 @@ import com.example.stockapplication.ui.components.ImportBackupDialog
 import com.example.stockapplication.ui.components.UpdateDialog
 import com.example.stockapplication.ui.screens.CategoryEditScreen
 import com.example.stockapplication.ui.screens.EventsScreen
+import com.example.stockapplication.ui.screens.HistoryTab
+import com.example.stockapplication.ui.screens.HistoryTabRow
 import com.example.stockapplication.ui.screens.TagEditScreen
 import com.example.stockapplication.ui.screens.InventoryScreen
 import com.example.stockapplication.ui.screens.InventoryTab
@@ -171,7 +173,7 @@ fun StockApp(
     val cartState by cartViewModel.uiState.collectAsStateWithLifecycle()
     val oversellPrompt by cartViewModel.oversellPrompt.collectAsStateWithLifecycle()
     val eventsState by eventsViewModel.uiState.collectAsStateWithLifecycle()
-    var eventsOpen by rememberSaveable { mutableStateOf(false) }
+    var historyTab by rememberSaveable { mutableStateOf(HistoryTab.SALES) }
     var destination by rememberSaveable { mutableStateOf(AppDestinations.INVENTORY) }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -268,9 +270,6 @@ fun StockApp(
     // so Personalize wins when both could apply, and guarded on the folder actually being open so
     // it never swallows a press the rest of the app should handle.
     BackHandler(enabled = openFolderId != null) { openFolderId = null }
-
-    // Trade-show calendar/editor overlay from History.
-    BackHandler(enabled = eventsOpen) { eventsOpen = false }
 
     // Editor state: null = closed, otherwise the product being created/edited.
     var editingProductId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -1095,24 +1094,34 @@ fun StockApp(
                         onTogglePromoSuppressed = cartViewModel::togglePromoSuppressed,
                     )
 
-                    AppDestinations.HISTORY -> if (eventsOpen) {
-                        EventsScreen(
-                            ui = eventsState,
-                            onSaveEvent = eventsViewModel::saveEvent,
-                            onDeleteEvent = eventsViewModel::deleteEvent,
-                            onAddCost = eventsViewModel::addCost,
-                            onDeleteCost = eventsViewModel::deleteCost,
-                            onBack = { eventsOpen = false },
+                    AppDestinations.HISTORY -> Column(
+                        modifier = Modifier.fillMaxSize().statusBarsPadding()
+                    ) {
+                        HistoryTabRow(
+                            selected = historyTab,
+                            onSelect = { historyTab = it },
                         )
-                    } else SalesScreen(
-                        ordersByDay = ordersByDay,
-                        products = state.products,
-                        onCancelOrder = viewModel::cancelOrder,
-                        onExportCsv = ::exportOrders,
-                        onExportDayCsv = ::exportDayCsv,
-                        onOpenReport = { day -> reportDay = day },
-                        onOpenEvents = { eventsOpen = true },
-                    )
+                        Box(Modifier.fillMaxWidth().weight(1f)) {
+                            when (historyTab) {
+                                HistoryTab.SALES -> SalesScreen(
+                                    ordersByDay = ordersByDay,
+                                    products = state.products,
+                                    events = eventsState.events,
+                                    onCancelOrder = viewModel::cancelOrder,
+                                    onExportCsv = ::exportOrders,
+                                    onExportDayCsv = ::exportDayCsv,
+                                    onOpenReport = { day -> reportDay = day },
+                                )
+                                HistoryTab.EVENTS -> EventsScreen(
+                                    ui = eventsState,
+                                    onSaveEvent = eventsViewModel::saveEvent,
+                                    onDeleteEvent = eventsViewModel::deleteEvent,
+                                    onAddCost = eventsViewModel::addCost,
+                                    onDeleteCost = eventsViewModel::deleteCost,
+                                )
+                            }
+                        }
+                    }
 
                     AppDestinations.SUPPLIES -> SuppliesScreen(
                         state = suppliesState,

@@ -1122,4 +1122,16 @@
     <string name="events_delete_cost">Eliminar costo</string>
     <string name="cart_event_label">Feria / evento</string>
     <string name="cart_event_none">Ninguno</string>
+    <string name="history_tab_sales">Ventas</string>
+    <string name="history_tab_events">Calendario y eventos</string>
+    <string name="sales_range_all">Todas las fechas</string>
+    <string name="sales_range_week">1 semana</string>
+    <string name="sales_range_month">1 mes</string>
+    <string name="sales_range_three_months">3 meses</string>
+    <string name="sales_range_six_months">6 meses</string>
+    <string name="sales_range_year">1 año</string>
+    <string name="sales_filter_all_events">Todos los eventos</string>
+    <string name="sales_filter_no_event">Sin evento</string>
+    <string name="sales_filter_label">Evento</string>
+    <string name="sales_no_matches">No hay ventas con estos filtros.</string>
 </resources>

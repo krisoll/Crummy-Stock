@@ -10,6 +10,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +32,8 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,12 +57,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.stockapplication.R
 import com.example.stockapplication.data.DayOrders
+import com.example.stockapplication.data.Event
 import com.example.stockapplication.data.OrderWithLines
 import com.example.stockapplication.data.PaymentMethod
 import com.example.stockapplication.data.Product
 import com.example.stockapplication.data.Sale
 import com.example.stockapplication.data.SaleOrder
+import com.example.stockapplication.data.SalesDateRange
 import com.example.stockapplication.data.capitalizeProductTitle
+import com.example.stockapplication.data.filterOrdersByDay
 import com.example.stockapplication.data.formatCents
 import com.example.stockapplication.ui.components.ProductThumbnail
 import com.example.stockapplication.ui.components.rememberDayLabel
@@ -98,40 +105,56 @@ private fun cardFeeLabel(order: SaleOrder): String = when {
  * @param products current inventory, used to look up each line item's photo by `productId`. Lines
  *                 whose product was deleted simply fall back to the placeholder icon.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SalesScreen(
     ordersByDay: List<DayOrders>,
     products: List<Product> = emptyList(),
+    events: List<Event> = emptyList(),
     onCancelOrder: (SaleOrder) -> Unit,
     onExportCsv: () -> Unit,
     onExportDayCsv: (DayOrders) -> Unit,
     onOpenReport: (DayOrders) -> Unit,
-    onOpenEvents: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Snapshot of productId -> photo name, rebuilt only when the catalogue changes.
     val imageByProductId = remember(products) {
         products.associateBy({ it.id }, { it.imagePath })
     }
-    val allOrders = ordersByDay.flatMap { it.orders }
+    var dateRange by rememberSaveable { mutableStateOf(SalesDateRange.ALL) }
+    val eventAll = "*"
+    var eventFilter by rememberSaveable { mutableStateOf(eventAll) }
+    val filteredDays = filterOrdersByDay(
+        days = ordersByDay,
+        range = dateRange,
+        eventUuid = if (eventFilter == eventAll) null else eventFilter,
+        now = System.currentTimeMillis(),
+    )
+    val allOrders = filteredDays.flatMap { it.orders }
     val netTotal = allOrders.sumOf { it.order.totalCents }
     val unitCount = allOrders.sumOf { it.order.itemCount }
+    val hasAnyHistory = ordersByDay.isNotEmpty()
 
     // Newest day expands by default; older days start collapsed to keep long histories readable.
     var collapsedDays by rememberSaveable { mutableStateOf(emptySet<Long>()) }
     var orderPendingCancel by remember { mutableStateOf<OrderWithLines?>(null) }
 
-    // Edge-to-edge: the summary card is the topmost element, so it carries the status-bar
-    // inset rather than a scaffold above it.
-    Column(modifier = modifier.fillMaxSize().statusBarsPadding()) {
+    Column(modifier = modifier.fillMaxSize()) {
         SummaryHeader(
             netTotal = netTotal,
             unitCount = unitCount,
             orderCount = allOrders.size,
-            dayCount = ordersByDay.size,
+            dayCount = filteredDays.size,
             onExportCsv = onExportCsv,
             exportEnabled = allOrders.isNotEmpty(),
-            onOpenEvents = onOpenEvents,
+        )
+        SalesFilterBar(
+            range = dateRange,
+            onRangeChange = { dateRange = it },
+            events = events,
+            eventAll = eventAll,
+            eventFilter = eventFilter,
+            onEventFilterChange = { eventFilter = it },
         )
 
         HorizontalDivider()
@@ -141,22 +164,27 @@ fun SalesScreen(
         val historyEnter = AppMotion.enterFade()
         val historyExit = AppMotion.exitFade()
         val staggerMillis = AppMotion.stagger()
+        val contentState = when {
+            !hasAnyHistory -> 0
+            filteredDays.isEmpty() -> 1
+            else -> 2
+        }
         AnimatedContent(
-            targetState = allOrders.isEmpty(),
+            targetState = contentState,
             transitionSpec = {
                 fadeIn(animationSpec = historyEnter) togetherWith fadeOut(animationSpec = historyExit)
             },
             label = "history"
-        ) { empty ->
-        if (empty) {
-            EmptySalesState()
-        } else {
-            LazyColumn(
+        ) { state ->
+        when (state) {
+            0 -> EmptySalesState()
+            1 -> NoSalesMatchState()
+            else -> LazyColumn(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 itemsIndexed(
-                    items = ordersByDay,
+                    items = filteredDays,
                     key = { _, day -> day.dayStartMillis }
                 ) { index, day ->
                     val expanded = day.dayStartMillis !in collapsedDays
@@ -203,7 +231,6 @@ private fun SummaryHeader(
     dayCount: Int,
     onExportCsv: () -> Unit,
     exportEnabled: Boolean,
-    onOpenEvents: () -> Unit,
 ) {
     Surface(
         modifier = Modifier
@@ -246,18 +273,89 @@ private fun SummaryHeader(
     }
 
     // Sits below the summary so it is reachable without scrolling a long history.
-    Row(modifier = Modifier.padding(horizontal = 8.dp)) {
-        TextButton(onClick = onOpenEvents) {
-            Icon(Icons.Default.CalendarMonth, contentDescription = null)
-            Text("  " + stringResource(R.string.events_open))
-        }
-        TextButton(
-            onClick = onExportCsv,
-            enabled = exportEnabled,
+    TextButton(
+        onClick = onExportCsv,
+        enabled = exportEnabled,
+        modifier = Modifier.padding(horizontal = 8.dp),
+    ) {
+        Icon(Icons.Default.FileDownload, contentDescription = null)
+        Text("  " + stringResource(R.string.sales_export_all))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SalesFilterBar(
+    range: SalesDateRange,
+    onRangeChange: (SalesDateRange) -> Unit,
+    events: List<Event>,
+    eventAll: String,
+    eventFilter: String,
+    onEventFilterChange: (String) -> Unit,
+) {
+    val ranges = listOf(
+        SalesDateRange.ALL to R.string.sales_range_all,
+        SalesDateRange.WEEK to R.string.sales_range_week,
+        SalesDateRange.MONTH to R.string.sales_range_month,
+        SalesDateRange.THREE_MONTHS to R.string.sales_range_three_months,
+        SalesDateRange.SIX_MONTHS to R.string.sales_range_six_months,
+        SalesDateRange.YEAR to R.string.sales_range_year,
+    )
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Icon(Icons.Default.FileDownload, contentDescription = null)
-            Text("  " + stringResource(R.string.sales_export_all))
+            ranges.forEach { (value, label) ->
+                FilterChip(
+                    selected = range == value,
+                    onClick = { onRangeChange(value) },
+                    label = { Text(stringResource(label)) },
+                    colors = FilterChipDefaults.filterChipColors(),
+                )
+            }
         }
+        if (events.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                FilterChip(
+                    selected = eventFilter == eventAll,
+                    onClick = { onEventFilterChange(eventAll) },
+                    label = { Text(stringResource(R.string.sales_filter_all_events)) },
+                    colors = FilterChipDefaults.filterChipColors(),
+                )
+                FilterChip(
+                    selected = eventFilter == "",
+                    onClick = { onEventFilterChange("") },
+                    label = { Text(stringResource(R.string.sales_filter_no_event)) },
+                    colors = FilterChipDefaults.filterChipColors(),
+                )
+                events.forEach { event ->
+                    FilterChip(
+                        selected = eventFilter == event.uuid,
+                        onClick = { onEventFilterChange(event.uuid) },
+                        label = { Text(event.name) },
+                        colors = FilterChipDefaults.filterChipColors(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoSalesMatchState() {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Text(
+            stringResource(R.string.sales_no_matches),
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

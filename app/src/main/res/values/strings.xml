@@ -1131,4 +1131,16 @@
     <string name="events_delete_cost">Delete cost</string>
     <string name="cart_event_label">Trade show / event</string>
     <string name="cart_event_none">None</string>
+    <string name="history_tab_sales">Sales</string>
+    <string name="history_tab_events">Calendar &amp; events</string>
+    <string name="sales_range_all">All dates</string>
+    <string name="sales_range_week">1 week</string>
+    <string name="sales_range_month">1 month</string>
+    <string name="sales_range_three_months">3 months</string>
+    <string name="sales_range_six_months">6 months</string>
+    <string name="sales_range_year">1 year</string>
+    <string name="sales_filter_all_events">All events</string>
+    <string name="sales_filter_no_event">No event</string>
+    <string name="sales_filter_label">Event</string>
+    <string name="sales_no_matches">No sales match these filters.</string>
 </resources>

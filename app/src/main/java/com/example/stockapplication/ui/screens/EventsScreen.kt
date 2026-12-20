@@ -104,7 +104,6 @@ fun EventsScreen(
     onDeleteEvent: (Event) -> Unit,
     onAddCost: (String, String, Long, Long, String) -> Unit,
     onDeleteCost: (EventCost) -> Unit,
-    onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val today = remember { startOfDay(System.currentTimeMillis()) }
@@ -134,15 +133,11 @@ fun EventsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .statusBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
-            }
             Text(
                 stringResource(R.string.events_title),
                 style = MaterialTheme.typography.titleLarge,
