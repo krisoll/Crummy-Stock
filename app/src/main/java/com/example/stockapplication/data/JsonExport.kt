@@ -121,6 +121,9 @@ data class DatabaseSnapshot(
     val syncLocations: List<SyncLocation> = emptyList(),
     /** The shared-stock movement ledger; the quantities in [products] are its materialized view. */
     val stockEvents: List<StockEvent> = emptyList(),
+    /** Trade shows and their per-event expenses. */
+    val events: List<Event> = emptyList(),
+    val eventCosts: List<EventCost> = emptyList(),
     val exportedAt: Long = System.currentTimeMillis(),
 )
 
@@ -182,6 +185,8 @@ fun DatabaseSnapshot.toJson(includeSettings: Boolean = true): String {
     writer.field("syncRequests", syncRequests.size)
     writer.field("syncLocations", syncLocations.size)
     writer.field("stockEvents", stockEvents.size)
+    writer.field("events", events.size)
+    writer.field("eventCosts", eventCosts.size)
     writer.endObject()
 
     writer.name("categories").beginArray()
@@ -247,6 +252,7 @@ fun DatabaseSnapshot.toJson(includeSettings: Boolean = true): String {
         writer.field("totalCents", order.totalCents)
         writer.field("totalFormatted", formatCents(order.totalCents))
         writer.field("note", order.note)
+        writer.field("eventUuid", order.eventUuid)
 
         // Lines are nested as well as flat, so a reader can work either way: iterate orders to
         // redraw a receipt, or iterate sales[] for a flat ledger. Both are the same objects.
@@ -403,6 +409,38 @@ fun DatabaseSnapshot.toJson(includeSettings: Boolean = true): String {
             writer.field("quantityMilli", line.quantityMilli)
             writer.endObject()
         }
+    writer.endArray()
+
+    writer.name("events").beginArray()
+    events.sortedBy { it.startAt }.forEach { event ->
+        writer.beginObject()
+        writer.field("id", event.id)
+        writer.field("uuid", event.uuid)
+        writer.field("at", event.at)
+        writer.field("name", event.name)
+        writer.field("startAt", event.startAt)
+        writer.field("endAt", event.endAt)
+        writer.field("place", event.place)
+        writer.field("notes", event.notes)
+        writer.field("archived", event.archived)
+        writer.endObject()
+    }
+    writer.endArray()
+
+    writer.name("eventCosts").beginArray()
+    eventCosts.sortedBy { it.spentAt }.forEach { cost ->
+        writer.beginObject()
+        writer.field("uuid", cost.uuid)
+        writer.field("eventUuid", cost.eventUuid)
+        writer.field("label", cost.label)
+        writer.field("amountCents", cost.amountCents)
+        writer.field("spentAt", cost.spentAt)
+        writer.field("note", cost.note)
+        writer.field("deviceId", cost.deviceId)
+        writer.field("at", cost.at)
+        writer.field("seq", cost.seq)
+        writer.endObject()
+    }
     writer.endArray()
 
     // ---- Sync state -------------------------------------------------------

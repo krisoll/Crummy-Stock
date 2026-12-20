@@ -150,6 +150,8 @@ fun InventoryScreen(
     onOpenFolder: (Long?) -> Unit = {},
     /** Stars or unstars a product. Silent on success; only a failure reports. */
     onToggleFavourite: (Product) -> Unit = {},
+    /** Products whose complete recipe cost is above their selling price. */
+    belowCostCount: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     // Owned here rather than inside the menu: a `DropdownMenu` that owns its own `expanded` flag
@@ -275,6 +277,7 @@ fun InventoryScreen(
                     openFolderId = openFolderId,
                     onOpenFolder = onOpenFolder,
                     onToggleFavourite = onToggleFavourite,
+                    belowCostCount = belowCostCount,
                 )
 
                 InventoryTab.PROMOS -> PromosTab(
@@ -314,9 +317,10 @@ private fun InventoryTabBody(
     openFolderId: Long?,
     onOpenFolder: (Long?) -> Unit,
     onToggleFavourite: (Product) -> Unit,
+    belowCostCount: Int = 0,
 ) {
     Column(Modifier.fillMaxSize()) {
-        SummaryHeader(state)
+        SummaryHeader(state, belowCostCount)
 
         OutlinedTextField(
             value = state.searchQuery,
@@ -590,7 +594,7 @@ private fun InventoryTabBody(
 }
 
 @Composable
-private fun SummaryHeader(state: InventoryUiState) {
+private fun SummaryHeader(state: InventoryUiState, belowCostCount: Int = 0) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -612,6 +616,13 @@ private fun SummaryHeader(state: InventoryUiState) {
             value = formatCents(state.totalValueCents),
             modifier = Modifier.weight(1f)
         )
+        if (belowCostCount > 0) {
+            SummaryTile(
+                label = stringResource(R.string.inventory_summary_below_cost),
+                value = belowCostCount.toString(),
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 }
 

@@ -90,6 +90,12 @@ object JsonImport {
         )
         val entryIds = materialEntries.map { it.entryId }.toSet()
         val keptMaterialLines = materialLines.filter { it.entryId in entryIds }
+        val events = readEvents(data.objArray("events"), notes)
+        val eventCosts = readEventCosts(
+            rows = data.objArray("eventCosts"),
+            eventUuids = events.map { it.uuid }.filter { it.isNotEmpty() }.toSet(),
+            notes = notes,
+        )
 
         return BackupContents(
             schemaVersion = data.int("schemaVersion"),
@@ -113,6 +119,8 @@ object JsonImport {
             syncRequests = readSyncRequests(data.objArray("syncRequests"), notes),
             syncLocations = readSyncLocations(data.objArray("syncLocations")),
             stockEvents = readStockEvents(data.objArray("stockEvents"), notes),
+            events = events,
+            eventCosts = eventCosts,
         )
     }
 
@@ -1037,9 +1045,75 @@ object JsonImport {
                         totalCents = (row.long("totalCents") ?: 0L).coerceAtLeast(0L),
                         itemCount = (row.int("itemCount") ?: 0).coerceAtLeast(0),
                         note = row.string("note").orEmpty().take(MaxOrderNoteLength),
+                        eventUuid = row.string("eventUuid").orEmpty(),
                     )
                 }
             }
+        }
+    }
+
+    private fun readEvents(rows: List<Map<String, Any?>>, notes: Notes): List<Event> {
+        val seen = HashSet<Long>()
+        return rows.mapIndexedNotNull { index, row ->
+            val id = row.long("id") ?: run {
+                notes.skip("event #$index", "no id")
+                return@mapIndexedNotNull null
+            }
+            val name = row.string("name")?.trim().orEmpty()
+            if (name.isEmpty()) {
+                notes.skip("event #$index", "blank name")
+                return@mapIndexedNotNull null
+            }
+            if (!seen.add(id)) {
+                notes.skip("event #$index", "duplicate id $id")
+                return@mapIndexedNotNull null
+            }
+            val startAt = row.long("startAt") ?: 0L
+            val endAt = (row.long("endAt") ?: startAt).coerceAtLeast(startAt)
+            Event(
+                id = id,
+                name = name,
+                startAt = startAt,
+                endAt = endAt,
+                place = row.string("place").orEmpty(),
+                notes = row.string("notes").orEmpty(),
+                archived = row.boolean("archived", default = false),
+                uuid = row.string("uuid").orEmpty(),
+                at = row.long("at") ?: 0L,
+            )
+        }
+    }
+
+    private fun readEventCosts(
+        rows: List<Map<String, Any?>>,
+        eventUuids: Set<String>,
+        notes: Notes,
+    ): List<EventCost> {
+        val seen = HashSet<String>()
+        return rows.mapIndexedNotNull { index, row ->
+            val uuid = row.string("uuid")?.trim().orEmpty()
+            if (uuid.isEmpty() || !seen.add(uuid)) {
+                notes.skip("event cost #$index", "missing or duplicate uuid")
+                return@mapIndexedNotNull null
+            }
+            val eventUuid = row.string("eventUuid").orEmpty()
+            if (eventUuid !in eventUuids) {
+                notes.skip("event cost #$index", "event not in the file")
+                return@mapIndexedNotNull null
+            }
+            val amount = (row.long("amountCents") ?: 0L).coerceAtLeast(0L)
+            EventCost(
+                uuid = uuid,
+                eventUuid = eventUuid,
+                label = row.string("label").orEmpty(),
+                amountCents = amount,
+                spentAt = row.long("spentAt") ?: 0L,
+                note = row.string("note").orEmpty(),
+                deviceId = row.string("deviceId").orEmpty(),
+                at = row.long("at") ?: 0L,
+                seq = row.long("seq") ?: 0L,
+                dirty = 1,
+            )
         }
     }
 
@@ -1114,6 +1188,9 @@ data class BackupContents(
     val syncLocations: List<SyncLocation> = emptyList(),
     /** The shared-stock ledger, or empty on a file that predates it. */
     val stockEvents: List<StockEvent> = emptyList(),
+    /** Trade-show events and their expenses, or empty on a file that predates them. */
+    val events: List<Event> = emptyList(),
+    val eventCosts: List<EventCost> = emptyList(),
 ) {
     val isEmpty: Boolean
         get() = categories.isEmpty() &&
@@ -1124,7 +1201,9 @@ data class BackupContents(
             materials.isEmpty() &&
             materialEntries.isEmpty() &&
             materialEntryLines.isEmpty() &&
-            promos.isEmpty()
+            promos.isEmpty() &&
+            events.isEmpty() &&
+            eventCosts.isEmpty()
 
     /** Whether this file contains anything for the supplies section. */
     val hasSupplies: Boolean

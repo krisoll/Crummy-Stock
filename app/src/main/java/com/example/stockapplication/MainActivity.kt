@@ -16,6 +16,7 @@ import com.example.stockapplication.ui.screens.onboarding.OnboardingScreen
 import com.example.stockapplication.ui.theme.StockApplicationTheme
 import com.example.stockapplication.ui.viewmodel.AppViewModelFactory
 import com.example.stockapplication.ui.viewmodel.CartViewModel
+import com.example.stockapplication.ui.viewmodel.EventsViewModel
 import com.example.stockapplication.ui.viewmodel.InventoryViewModel
 import com.example.stockapplication.ui.viewmodel.SettingsViewModel
 import com.example.stockapplication.ui.viewmodel.SuppliesViewModel
@@ -45,6 +46,9 @@ class MainActivity : AppCompatActivity() {
             val suppliesViewModel: SuppliesViewModel = viewModel(
                 factory = SuppliesViewModel.factory(app)
             )
+            val eventsViewModel: EventsViewModel = viewModel(
+                factory = EventsViewModel.factory(app)
+            )
             // The theme is hoisted above the app so colour changes apply instantly.
             val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
 
@@ -61,6 +65,7 @@ class MainActivity : AppCompatActivity() {
                         settingsViewModel = settingsViewModel,
                         cartViewModel = cartViewModel,
                         suppliesViewModel = suppliesViewModel,
+                        eventsViewModel = eventsViewModel,
                     )
                 } else {
                     // The step is persisted as it is shown, so a process death or the activity

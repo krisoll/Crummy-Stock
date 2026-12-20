@@ -4,6 +4,8 @@ import android.content.Context
 import com.example.stockapplication.data.BarcodeGenerator
 import com.example.stockapplication.data.Category
 import com.example.stockapplication.data.DiscountType
+import com.example.stockapplication.data.Event
+import com.example.stockapplication.data.EventCost
 import com.example.stockapplication.data.LocationStock
 import com.example.stockapplication.data.Material
 import com.example.stockapplication.data.MaterialEntry
@@ -75,6 +77,8 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
         val productTags = dao.snapshotProductTags()
         val orders = dao.snapshotOrders()
         val sales = dao.snapshotSales()
+        val events = dao.snapshotEvents()
+        val eventCosts = dao.snapshotEventCosts()
 
         val categoryUuids = categories.associate { it.id.toString() to it.uuid }
         val productUuids = products.associate { it.id.toString() to it.uuid }
@@ -140,6 +144,32 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
                 "enabled" to if (row.enabled) 1L else 0L,
                 "startsAt" to row.startsAt,
                 "endsAt" to row.endsAt,
+            )
+        })
+        SyncEngine.list(state, "events").addAll(events.map { row ->
+            syncObjectOf(
+                "uuid" to row.uuid,
+                "at" to row.at,
+                "dirty" to row.dirty.toLong(),
+                "name" to row.name,
+                "startAt" to row.startAt,
+                "endAt" to row.endAt,
+                "place" to row.place,
+                "notes" to row.notes,
+                "archived" to if (row.archived) 1L else 0L,
+            )
+        })
+        SyncEngine.list(state, "eventCosts").addAll(eventCosts.map { row ->
+            syncObjectOf(
+                "uuid" to row.uuid,
+                "at" to row.at,
+                "dirty" to row.dirty.toLong(),
+                "eventUuid" to row.eventUuid,
+                "label" to row.label,
+                "amountCents" to row.amountCents,
+                "spentAt" to row.spentAt,
+                "note" to row.note,
+                "deviceId" to row.deviceId,
             )
         })
         SyncEngine.list(state, "providers").addAll(providers.map { row ->
@@ -264,6 +294,7 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
                     "totalCents" to row.totalCents,
                     "itemCount" to row.itemCount.toLong(),
                     "note" to row.note,
+                    "eventUuid" to row.eventUuid,
                 )
             )
         }
@@ -837,6 +868,48 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
         }
     }
 
+    private suspend fun applyEvents(rows: List<SyncObject>) {
+        rows.forEach { row ->
+            val uuid = row["uuid"].syncStr()
+            if (uuid.isEmpty()) return@forEach
+            val cur = dao.findEventByUuid(uuid)
+            val next = Event(
+                id = cur?.id ?: 0L,
+                name = row["name"].syncStr(),
+                startAt = row["startAt"].syncNum(),
+                endAt = row["endAt"].syncNum(),
+                place = row["place"].syncStr(),
+                notes = row["notes"].syncStr(),
+                archived = row["archived"].syncTruthy(),
+                uuid = uuid,
+                at = row["at"].syncNum(),
+                dirty = row["dirty"].syncNum().toInt(),
+            )
+            if (cur == null) dao.insertEventRecord(next) else dao.updateEventRecord(next)
+        }
+    }
+
+    private suspend fun applyEventCosts(rows: List<SyncObject>) {
+        rows.forEach { row ->
+            val uuid = row["uuid"].syncStr()
+            if (uuid.isEmpty()) return@forEach
+            dao.upsertEventCost(
+                EventCost(
+                    uuid = uuid,
+                    eventUuid = row["eventUuid"].syncStr(),
+                    label = row["label"].syncStr(),
+                    amountCents = row["amountCents"].syncNum(),
+                    spentAt = row["spentAt"].syncNum(),
+                    note = row["note"].syncStr(),
+                    deviceId = row["deviceId"].syncStr(),
+                    at = row["at"].syncNum(),
+                    seq = row["seq"].syncNum(),
+                    dirty = row["dirty"].syncNum().toInt(),
+                )
+            )
+        }
+    }
+
     private suspend fun applyEntries(
         rows: List<SyncObject>,
         providerIdByUuid: Map<String, Long>,
@@ -1027,6 +1100,7 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
                 at = row["at"].syncNum(),
                 dirty = 0,
                 locationId = row["locationId"].syncStr(),
+                eventUuid = row["eventUuid"].syncStr(),
             )
             dao.insertOrderRecord(next)
             byUuid[uuid] = next
@@ -1260,6 +1334,8 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
         val tags = SyncEngine.list(state, "tags").objects()
         val products = SyncEngine.list(state, "products").objects()
         val promos = SyncEngine.list(state, "promos").objects()
+        val events = SyncEngine.list(state, "events").objects()
+        val eventCosts = SyncEngine.list(state, "eventCosts").objects()
         val providers = SyncEngine.list(state, "providers").objects()
         val materials = SyncEngine.list(state, "materials").objects()
         val entries = SyncEngine.list(state, "materialEntries").objects()
@@ -1275,6 +1351,8 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
         val keepTags = tags.uuidSet()
         val keepProducts = products.uuidSet()
         val keepPromos = promos.uuidSet()
+        val keepEvents = events.uuidSet()
+        val keepEventCosts = eventCosts.uuidSet()
         val keepProviders = providers.uuidSet()
         val keepMaterials = materials.uuidSet()
         val keepEntries = entries.uuidSet()
@@ -1287,6 +1365,8 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
         dao.snapshotTags().forEach { if (it.uuid.isNotBlank() && it.uuid !in keepTags) dao.deleteTagByUuid(it.uuid) }
         dao.snapshotProducts().forEach { if (it.uuid.isNotBlank() && it.uuid !in keepProducts) dao.deleteProductByUuid(it.uuid) }
         dao.snapshotPromos().forEach { if (it.uuid.isNotBlank() && it.uuid !in keepPromos) dao.deletePromoByUuid(it.uuid) }
+        dao.snapshotEvents().forEach { if (it.uuid.isNotBlank() && it.uuid !in keepEvents) dao.deleteEventByUuid(it.uuid) }
+        dao.snapshotEventCosts().forEach { if (it.uuid.isNotBlank() && it.uuid !in keepEventCosts) dao.deleteEventCostByUuid(it.uuid) }
         dao.snapshotProviders().forEach { if (it.uuid.isNotBlank() && it.uuid !in keepProviders) dao.deleteProviderByUuid(it.uuid) }
         dao.snapshotMaterials().forEach { if (it.uuid.isNotBlank() && it.uuid !in keepMaterials) dao.deleteMaterialByUuid(it.uuid) }
         dao.snapshotMaterialEntries().forEach { if (it.uuid.isNotBlank() && it.uuid !in keepEntries) dao.deleteMaterialEntryByUuid(it.uuid) }
@@ -1313,6 +1393,8 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
         val materialIdByUuid = applyMaterials(materials, preferredMaterials)
         val (productIdByUuid, productUuidByUuid) = applyProducts(products, categoryIdByUuid, preferredProducts)
         applyPromos(promos, categoryIdByUuid, productIdByUuid)
+        applyEvents(events)
+        applyEventCosts(eventCosts)
         val entryIdByUuid = applyEntries(entries, providerIdByUuid)
         rebuildEntryLines(entryLines, entryIdByUuid, materialIdByUuid)
         rebuildRecipes(productMaterials, productIdByUuid, materialIdByUuid)
@@ -1344,6 +1426,7 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
             "tags" to "tags",
             "products" to "products",
             "promos" to "promos",
+            "events" to "events",
             "providers" to "providers",
             "materials" to "materials",
             "materialEntries" to "material_entries",
@@ -1355,6 +1438,7 @@ internal class SyncBridge(private val context: Context, private val dao: StockDa
             "tags" to "tag",
             "products" to "product",
             "promos" to "promo",
+            "events" to "event",
             "providers" to "provider",
             "materials" to "material",
             "materialEntries" to "materialEntry",

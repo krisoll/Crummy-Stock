@@ -64,6 +64,8 @@ data class SaleOrder(
      * branch's without trusting the integer ids, which are device-local.
      */
     val locationId: String = "",
+    /** Trade show/event this sale was rung up at, or empty when none was selected. */
+    val eventUuid: String = "",
 )
 
 /**

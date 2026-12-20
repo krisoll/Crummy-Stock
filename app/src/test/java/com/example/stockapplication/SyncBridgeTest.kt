@@ -14,6 +14,9 @@ import com.example.stockapplication.data.Sale
 import com.example.stockapplication.data.SaleOrder
 import com.example.stockapplication.data.StockDao
 import com.example.stockapplication.data.StockDatabase
+import com.example.stockapplication.data.StockEvent
+import com.example.stockapplication.data.SyncRequest
+import com.example.stockapplication.data.SyncTombstone
 import com.example.stockapplication.data.Tag
 import com.example.stockapplication.data.sync.SyncBridge
 import com.example.stockapplication.data.sync.SyncConfig
@@ -675,6 +678,58 @@ class SyncBridgeTest {
         assertEquals(listOf("order-keep"), dao.snapshotOrders().map { it.uuid })
         assertEquals(listOf("line-keep"), dao.snapshotSales().map { it.uuid })
         assertEquals(listOf("promo-keep"), dao.snapshotPromos().map { it.uuid })
+    }
+
+    @Test
+    fun `reset clears synced shop tables and stock ledger`() = runBlocking {
+        val productId = dao.insertProductRecord(
+            Product(
+                barcode = "B1", name = "Water", priceCents = 100, quantity = 3,
+                uuid = "prod-1", at = 1L, dirty = 0, stockSeq = 1, stockAt = 1, stockDirty = 0,
+            )
+        )
+        dao.insertOrderRecord(
+            SaleOrder(
+                orderId = "ORD-1", soldAt = 10L, paymentMethod = PaymentMethod.CASH,
+                itemsSubtotalCents = 100, taxRateBasisPoints = 0, taxCents = 0,
+                cardFeeRateBasisPoints = 0, cardFeeCents = 0, totalCents = 100, itemCount = 1,
+                uuid = "order-1", at = 1L, dirty = 0, locationId = config.locationId,
+            )
+        )
+        dao.insertSaleRecord(
+            Sale(
+                productId = productId, productName = "Water", barcode = "B1", quantity = 1,
+                unitPriceCents = 100, soldAt = 10L, orderId = "ORD-1", uuid = "line-1", at = 1L, dirty = 0,
+            )
+        )
+        dao.insertPromoRecord(Promo(name = "Promo", uuid = "promo-1", dirty = 0))
+        dao.upsertStockEvents(
+            listOf(
+                StockEvent(
+                    uuid = "evt-1", productUuid = "prod-1", poolId = "pool-1", delta = 3,
+                    reason = "opening", deviceId = config.deviceId, at = 1L, dirty = 0,
+                )
+            )
+        )
+        dao.insertTombstone(SyncTombstone("product", "gone-1", 1L, 1L, "deleted", 0))
+        dao.upsertRequests(
+            listOf(
+                SyncRequest(
+                    uuid = "req-1", kind = "product", targetUuid = "prod-1", fieldsJson = "{}",
+                    at = 1L, seq = 1L, deviceId = config.deviceId, locationId = config.locationId,
+                )
+            )
+        )
+
+        db.withTransaction { dao.clearLocalDataForHubReset() }
+
+        assertTrue(dao.snapshotProducts().isEmpty())
+        assertTrue(dao.snapshotOrders().isEmpty())
+        assertTrue(dao.snapshotSales().isEmpty())
+        assertTrue(dao.snapshotPromos().isEmpty())
+        assertTrue(dao.snapshotStockEvents().isEmpty())
+        assertTrue(dao.getTombstones().isEmpty())
+        assertTrue(dao.getRequests().isEmpty())
     }
 }
 

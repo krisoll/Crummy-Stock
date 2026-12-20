@@ -29,6 +29,7 @@ data class SyncTombstone(
     /** Hub sequence number that carried this delete; 0 until the push lands. */
     val seq: Long,
     /** Free text for the audit trail ("cancelled", "deleted"). Never affects merging. */
+
     val reason: String = "",
     /** 1 until the delete has been committed to the hub (§6.11). */
     val dirty: Int = 1,
@@ -43,6 +44,8 @@ object SyncKinds {
     const val CATEGORY = "category"
     const val TAG = "tag"
     const val PROMO = "promo"
+    const val EVENT = "event"
+    const val EVENT_COST = "eventCost"
     const val PROVIDER = "provider"
     const val MATERIAL = "material"
     const val MATERIAL_ENTRY = "materialEntry"

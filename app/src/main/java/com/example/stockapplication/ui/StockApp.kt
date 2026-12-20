@@ -86,12 +86,14 @@ import com.example.stockapplication.data.sync.SyncMode
 import com.example.stockapplication.data.sync.syncStatusOf
 import com.example.stockapplication.data.dayOrdersCsvFileName
 import com.example.stockapplication.data.dayOrdersToCsv
+import com.example.stockapplication.data.RecipeCost
 import com.example.stockapplication.data.ordersCsvFileName
 import com.example.stockapplication.data.ordersToCsv
 import com.example.stockapplication.ui.components.ChangelogDialog
 import com.example.stockapplication.ui.components.ImportBackupDialog
 import com.example.stockapplication.ui.components.UpdateDialog
 import com.example.stockapplication.ui.screens.CategoryEditScreen
+import com.example.stockapplication.ui.screens.EventsScreen
 import com.example.stockapplication.ui.screens.TagEditScreen
 import com.example.stockapplication.ui.screens.InventoryScreen
 import com.example.stockapplication.ui.screens.InventoryTab
@@ -110,6 +112,7 @@ import com.example.stockapplication.ui.screens.supplies.SuppliesScreen
 import com.example.stockapplication.ui.screens.transfer.ReceiveState
 import com.example.stockapplication.ui.screens.transfer.TransferScreen
 import com.example.stockapplication.ui.viewmodel.CartViewModel
+import com.example.stockapplication.ui.viewmodel.EventsViewModel
 import com.example.stockapplication.ui.viewmodel.InventoryViewModel
 import com.example.stockapplication.ui.viewmodel.SettingsViewModel
 import com.example.stockapplication.ui.viewmodel.SuppliesViewModel
@@ -163,9 +166,12 @@ fun StockApp(
     settingsViewModel: SettingsViewModel,
     cartViewModel: CartViewModel,
     suppliesViewModel: SuppliesViewModel,
+    eventsViewModel: EventsViewModel,
 ) {
     val cartState by cartViewModel.uiState.collectAsStateWithLifecycle()
     val oversellPrompt by cartViewModel.oversellPrompt.collectAsStateWithLifecycle()
+    val eventsState by eventsViewModel.uiState.collectAsStateWithLifecycle()
+    var eventsOpen by rememberSaveable { mutableStateOf(false) }
     var destination by rememberSaveable { mutableStateOf(AppDestinations.INVENTORY) }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -181,6 +187,12 @@ fun StockApp(
     // editor's lambda, so reopening the editor does not re-subscribe on every recomposition.
     val recipesByProduct by viewModel.recipesByProduct.collectAsStateWithLifecycle()
     val materialRows by viewModel.materials.collectAsStateWithLifecycle()
+    val belowCostCount = remember(state.products, recipesByProduct, materialRows) {
+        state.products.count { product ->
+            val cost = RecipeCost.costOf(recipesByProduct[product.id].orEmpty())
+            cost.isComplete && cost.costCents != null && cost.costCents > product.priceCents
+        }
+    }
 
     // Which category folder is open in the inventory's folder layout, or null for the grid.
     // Hoisted here rather than kept inside `InventoryScreen` so the back handler below can close
@@ -256,6 +268,9 @@ fun StockApp(
     // so Personalize wins when both could apply, and guarded on the folder actually being open so
     // it never swallows a press the rest of the app should handle.
     BackHandler(enabled = openFolderId != null) { openFolderId = null }
+
+    // Trade-show calendar/editor overlay from History.
+    BackHandler(enabled = eventsOpen) { eventsOpen = false }
 
     // Editor state: null = closed, otherwise the product being created/edited.
     var editingProductId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -1051,6 +1066,7 @@ fun StockApp(
                         openFolderId = openFolderId,
                         onOpenFolder = { openFolderId = it },
                         onToggleFavourite = viewModel::toggleFavourite,
+                        belowCostCount = belowCostCount,
                     )
 
                     AppDestinations.SALES -> SalesCartScreen(
@@ -1065,6 +1081,7 @@ fun StockApp(
                         onClearCart = { cartViewModel.clearCart() },
                         onPaymentMethodChange = cartViewModel::setPaymentMethod,
                         onNoteChange = cartViewModel::setNote,
+                        onEventChange = cartViewModel::setEventUuid,
                         onCheckout = { cartViewModel.checkout() },
                         oversellPrompt = oversellPrompt,
                         onConfirmOversell = cartViewModel::confirmOversell,
@@ -1078,13 +1095,23 @@ fun StockApp(
                         onTogglePromoSuppressed = cartViewModel::togglePromoSuppressed,
                     )
 
-                    AppDestinations.HISTORY -> SalesScreen(
+                    AppDestinations.HISTORY -> if (eventsOpen) {
+                        EventsScreen(
+                            ui = eventsState,
+                            onSaveEvent = eventsViewModel::saveEvent,
+                            onDeleteEvent = eventsViewModel::deleteEvent,
+                            onAddCost = eventsViewModel::addCost,
+                            onDeleteCost = eventsViewModel::deleteCost,
+                            onBack = { eventsOpen = false },
+                        )
+                    } else SalesScreen(
                         ordersByDay = ordersByDay,
                         products = state.products,
                         onCancelOrder = viewModel::cancelOrder,
                         onExportCsv = ::exportOrders,
                         onExportDayCsv = ::exportDayCsv,
-                        onOpenReport = { day -> reportDay = day }
+                        onOpenReport = { day -> reportDay = day },
+                        onOpenEvents = { eventsOpen = true },
                     )
 
                     AppDestinations.SUPPLIES -> SuppliesScreen(

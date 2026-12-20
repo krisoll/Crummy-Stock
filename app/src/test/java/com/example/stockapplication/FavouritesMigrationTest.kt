@@ -54,7 +54,7 @@ class FavouritesMigrationTest {
             // The full remaining chain: this fixture starts at 9, but the build is at whatever
         // SCHEMA_VERSION is now, so every later migration has to be present or Room refuses to
         // open. Registering only 9→10 passed until recipes bumped the version to 11.
-        .addMigrations(StockDatabase.MIGRATION_9_10, StockDatabase.MIGRATION_10_11, StockDatabase.MIGRATION_11_12, StockDatabase.MIGRATION_12_13, StockDatabase.MIGRATION_13_14)
+        .addMigrations(StockDatabase.MIGRATION_9_10, StockDatabase.MIGRATION_10_11, StockDatabase.MIGRATION_11_12, StockDatabase.MIGRATION_12_13, StockDatabase.MIGRATION_13_14, StockDatabase.MIGRATION_14_15)
             .allowMainThreadQueries()
             .build()
 
@@ -93,7 +93,7 @@ class FavouritesMigrationTest {
             // The full remaining chain: this fixture starts at 9, but the build is at whatever
         // SCHEMA_VERSION is now, so every later migration has to be present or Room refuses to
         // open. Registering only 9→10 passed until recipes bumped the version to 11.
-        .addMigrations(StockDatabase.MIGRATION_9_10, StockDatabase.MIGRATION_10_11, StockDatabase.MIGRATION_11_12, StockDatabase.MIGRATION_12_13, StockDatabase.MIGRATION_13_14)
+        .addMigrations(StockDatabase.MIGRATION_9_10, StockDatabase.MIGRATION_10_11, StockDatabase.MIGRATION_11_12, StockDatabase.MIGRATION_12_13, StockDatabase.MIGRATION_13_14, StockDatabase.MIGRATION_14_15)
             .allowMainThreadQueries()
             .build()
 

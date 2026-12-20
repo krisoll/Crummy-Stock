@@ -542,6 +542,12 @@ private fun ProductCostSection(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
+            } else {
+                Text(
+                    stringResource(R.string.product_cost_unknown),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             rows.forEachIndexed { index, row ->

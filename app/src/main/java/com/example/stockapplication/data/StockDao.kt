@@ -1521,6 +1521,7 @@ interface StockDao {
             "categories" -> deleteCategoryByUuid(uuid)
             "tags" -> deleteTagByUuid(uuid)
             "promos" -> deletePromoByUuid(uuid)
+            "events" -> deleteEventByUuid(uuid)
             "providers" -> deleteProviderByUuid(uuid)
             "materials" -> deleteMaterialByUuid(uuid)
             "material_entries" -> deleteMaterialEntryByUuid(uuid)
@@ -1566,6 +1567,7 @@ interface StockDao {
         "categories" -> SyncKinds.CATEGORY
         "tags" -> SyncKinds.TAG
         "promos" -> SyncKinds.PROMO
+        "events" -> SyncKinds.EVENT
         "providers" -> SyncKinds.PROVIDER
         "materials" -> SyncKinds.MATERIAL
         "material_entries" -> SyncKinds.MATERIAL_ENTRY
@@ -1641,6 +1643,8 @@ interface StockDao {
             syncRequests = getRequests(),
             syncLocations = getAllSyncLocations(),
             stockEvents = snapshotStockEvents(),
+            events = snapshotEvents(),
+            eventCosts = snapshotEventCosts(),
         )
     }
 
@@ -1693,6 +1697,8 @@ interface StockDao {
             clearAllSyncRequests()
             clearSyncLocations()
             clearStockEvents()
+            clearAllEventCosts()
+            clearAllEvents()
         }
 
         var categoriesAdded = 0
@@ -1798,6 +1804,24 @@ interface StockDao {
             val newProductId = productIds[assignment.productId] ?: continue
             val newTagId = tagIds[assignment.tagId] ?: continue
             runCatching { insertProductTag(ProductTag(newProductId, newTagId)) }
+        }
+
+        // ---- Trade shows and their costs -----------------------------------
+        for (event in contents.events) {
+            val restored = event.copy(
+                id = 0L,
+                uuid = event.uuid.ifBlank { SyncIds.recordUuid() },
+                dirty = 1,
+            )
+            val existing = findEventByUuid(restored.uuid)
+            if (existing != null) {
+                updateEventRecord(restored.copy(id = existing.id))
+            } else {
+                insertEventRecord(restored)
+            }
+        }
+        for (cost in contents.eventCosts) {
+            upsertEventCost(cost.copy(dirty = 1))
         }
 
         // ---- Supplies -----------------------------------------------------
@@ -2052,6 +2076,81 @@ interface StockDao {
 
     @Query("DELETE FROM sync_requests")
     suspend fun clearAllSyncRequests()
+
+    // ---- Trade-show events and their costs --------------------------------
+
+    @Query("SELECT * FROM events ORDER BY startAt ASC, id ASC")
+    fun observeEvents(): Flow<List<Event>>
+
+    @Query("SELECT * FROM events ORDER BY startAt ASC, id ASC")
+    suspend fun snapshotEvents(): List<Event>
+
+    @Query("SELECT * FROM events WHERE uuid = :uuid LIMIT 1")
+    suspend fun findEventByUuid(uuid: String): Event?
+
+    @Query("SELECT * FROM events WHERE id = :id LIMIT 1")
+    suspend fun findEventById(id: Long): Event?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEventRecord(event: Event): Long
+
+    @Update
+    suspend fun updateEventRecord(event: Event)
+
+    @Delete
+    suspend fun deleteEventRecord(event: Event)
+
+    @Query("DELETE FROM events WHERE uuid = :uuid")
+    suspend fun deleteEventByUuid(uuid: String)
+
+    @Query("DELETE FROM events")
+    suspend fun clearAllEvents()
+
+    @Query("SELECT * FROM event_costs ORDER BY spentAt ASC, uuid ASC")
+    fun observeEventCosts(): Flow<List<EventCost>>
+
+    @Query("SELECT * FROM event_costs ORDER BY spentAt ASC, uuid ASC")
+    suspend fun snapshotEventCosts(): List<EventCost>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEventCost(row: EventCost)
+
+    @Delete
+    suspend fun deleteEventCostRecord(row: EventCost)
+
+    @Query("DELETE FROM event_costs WHERE uuid = :uuid")
+    suspend fun deleteEventCostByUuid(uuid: String)
+
+    @Query("DELETE FROM event_costs WHERE eventUuid = :eventUuid")
+    suspend fun deleteEventCostsForEvent(eventUuid: String)
+
+    @Query("DELETE FROM event_costs")
+    suspend fun clearAllEventCosts()
+
+    /** Empties every synced shop table so the next pull rebuilds this device from the hub. */
+    @Transaction
+    suspend fun clearLocalDataForHubReset() {
+        clearAllProductTags()
+        clearAllProductMaterials()
+        clearAllSales()
+        clearAllOrders()
+        clearAllProducts()
+        clearAllCategories()
+        clearAllTags()
+        clearAllMaterialEntryLines()
+        clearAllMaterialEntries()
+        clearAllMaterials()
+        clearAllProviders()
+        clearAllPromos()
+        clearAllTombstones()
+        clearAllLocationStock()
+        clearAllSyncRequests()
+        clearSyncLocations()
+        clearStockEvents()
+        clearAllSyncImages()
+        clearAllEventCosts()
+        clearAllEvents()
+    }
 
     // ---- Image index (docs/SYNC.md §6.8) ----------------------------------
 

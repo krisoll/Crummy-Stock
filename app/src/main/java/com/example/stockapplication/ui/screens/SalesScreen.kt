@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileDownload
@@ -57,6 +58,7 @@ import com.example.stockapplication.data.PaymentMethod
 import com.example.stockapplication.data.Product
 import com.example.stockapplication.data.Sale
 import com.example.stockapplication.data.SaleOrder
+import com.example.stockapplication.data.capitalizeProductTitle
 import com.example.stockapplication.data.formatCents
 import com.example.stockapplication.ui.components.ProductThumbnail
 import com.example.stockapplication.ui.components.rememberDayLabel
@@ -104,6 +106,7 @@ fun SalesScreen(
     onExportCsv: () -> Unit,
     onExportDayCsv: (DayOrders) -> Unit,
     onOpenReport: (DayOrders) -> Unit,
+    onOpenEvents: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Snapshot of productId -> photo name, rebuilt only when the catalogue changes.
@@ -128,6 +131,7 @@ fun SalesScreen(
             dayCount = ordersByDay.size,
             onExportCsv = onExportCsv,
             exportEnabled = allOrders.isNotEmpty(),
+            onOpenEvents = onOpenEvents,
         )
 
         HorizontalDivider()
@@ -199,6 +203,7 @@ private fun SummaryHeader(
     dayCount: Int,
     onExportCsv: () -> Unit,
     exportEnabled: Boolean,
+    onOpenEvents: () -> Unit,
 ) {
     Surface(
         modifier = Modifier
@@ -241,13 +246,18 @@ private fun SummaryHeader(
     }
 
     // Sits below the summary so it is reachable without scrolling a long history.
-    TextButton(
-        onClick = onExportCsv,
-        enabled = exportEnabled,
-        modifier = Modifier.padding(horizontal = 8.dp)
-    ) {
-        Icon(Icons.Default.FileDownload, contentDescription = null)
-        Text("  " + stringResource(R.string.sales_export_all))
+    Row(modifier = Modifier.padding(horizontal = 8.dp)) {
+        TextButton(onClick = onOpenEvents) {
+            Icon(Icons.Default.CalendarMonth, contentDescription = null)
+            Text("  " + stringResource(R.string.events_open))
+        }
+        TextButton(
+            onClick = onExportCsv,
+            enabled = exportEnabled,
+        ) {
+            Icon(Icons.Default.FileDownload, contentDescription = null)
+            Text("  " + stringResource(R.string.sales_export_all))
+        }
     }
 }
 
@@ -538,7 +548,7 @@ private fun ReceiptLineRow(line: Sale, imageFileName: String?) {
             cornerRadius = 8.dp
         )
         Text(
-            "${line.quantity} × ${line.productName}",
+            "${line.quantity} × ${capitalizeProductTitle(line.productName)}",
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.weight(1f),
             maxLines = 1,

@@ -85,6 +85,7 @@ fun SyncScreen(
     val scope = rememberCoroutineScope()
     val ui by manager.state.collectAsStateWithLifecycle()
     var draft by remember(ui.config) { mutableStateOf(ui.config) }
+    var showResetDialog by remember { mutableStateOf(false) }
 
     val folderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -205,6 +206,15 @@ fun SyncScreen(
                         },
                         enabled = !ui.busy,
                     ) { Text(stringResource(R.string.sync_forget)) }
+                    TextButton(
+                        onClick = { showResetDialog = true },
+                        enabled = !ui.busy && draft.enabled && draft.hasHub,
+                    ) {
+                        Text(
+                            stringResource(R.string.sync_reset_hub),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             }
 
@@ -399,6 +409,32 @@ fun SyncScreen(
 
             Spacer(Modifier.size(24.dp))
         }
+    }
+
+    if (showResetDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetDialog = false },
+            title = { Text(stringResource(R.string.sync_reset_hub_title)) },
+            text = { Text(stringResource(R.string.sync_reset_hub_warning)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetDialog = false
+                        manager.startResetFromHub(draft)
+                    },
+                ) {
+                    Text(
+                        stringResource(R.string.sync_reset_hub_confirm),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetDialog = false }) {
+                    Text(stringResource(R.string.sync_reset_hub_cancel))
+                }
+            },
+        )
     }
 
     ui.poolJoin?.let {

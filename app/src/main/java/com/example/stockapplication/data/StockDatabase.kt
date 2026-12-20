@@ -27,6 +27,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SyncLocation::class,
         SyncImage::class,
         StockEvent::class,
+        Event::class,
+        EventCost::class,
     ],
     version = StockDatabase.SCHEMA_VERSION,
     exportSchema = false
@@ -41,7 +43,7 @@ abstract class StockDatabase : RoomDatabase() {
          * expect. Must match the `version` above; kept as a constant so the exporter and the
          * `@Database` annotation cannot drift apart.
          */
-        const val SCHEMA_VERSION = 14
+        const val SCHEMA_VERSION = 15
 
         /**
          * The app's version name, read from the manifest so `build.gradle.kts` stays the single
@@ -492,6 +494,40 @@ abstract class StockDatabase : RoomDatabase() {
             }
         }
 
+        /** v15 adds trade-show events, their costs and the optional event tag on orders. */
+        internal val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `events` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`startAt` INTEGER NOT NULL, " +
+                        "`endAt` INTEGER NOT NULL, " +
+                        "`place` TEXT NOT NULL, " +
+                        "`notes` TEXT NOT NULL, " +
+                        "`archived` INTEGER NOT NULL, " +
+                        "`uuid` TEXT NOT NULL, " +
+                        "`at` INTEGER NOT NULL, " +
+                        "`dirty` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `event_costs` (" +
+                        "`uuid` TEXT NOT NULL, " +
+                        "`eventUuid` TEXT NOT NULL, " +
+                        "`label` TEXT NOT NULL, " +
+                        "`amountCents` INTEGER NOT NULL, " +
+                        "`spentAt` INTEGER NOT NULL, " +
+                        "`note` TEXT NOT NULL, " +
+                        "`deviceId` TEXT NOT NULL, " +
+                        "`at` INTEGER NOT NULL, " +
+                        "`seq` INTEGER NOT NULL, " +
+                        "`dirty` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`uuid`))"
+                )
+                db.execSQL("ALTER TABLE `sale_orders` ADD COLUMN `eventUuid` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun get(context: Context): StockDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -520,6 +556,7 @@ abstract class StockDatabase : RoomDatabase() {
                         MIGRATION_11_12,
                         MIGRATION_12_13,
                         MIGRATION_13_14,
+                        MIGRATION_14_15,
                     )
                     .fallbackToDestructiveMigration(dropAllTables = false)
                     .build().also { instance = it }

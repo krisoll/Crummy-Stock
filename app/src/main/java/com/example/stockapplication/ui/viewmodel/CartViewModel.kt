@@ -9,6 +9,7 @@ import com.example.stockapplication.R
 import com.example.stockapplication.StockApplication
 import com.example.stockapplication.data.AppSettings
 import com.example.stockapplication.data.Cart
+import com.example.stockapplication.data.Event
 import com.example.stockapplication.data.MaxOrderNoteLength
 import com.example.stockapplication.data.PaymentMethod
 import com.example.stockapplication.data.Product
@@ -69,6 +70,10 @@ data class CartUiState(
      * mis-tap would be to empty the cart.
      */
     val suppressedPromos: List<Promo> = emptyList(),
+    /** Trade shows/events the cashier can tag this sale with. */
+    val events: List<Event> = emptyList(),
+    /** Selected event uuid, defaulting to an event covering today. Empty means none. */
+    val eventUuid: String = "",
 ) {
     /**
      * The money taken off by promos altogether.
@@ -151,6 +156,8 @@ the
      * Deliberately **not** persisted: it belongs to one sale, so clearing the cart drops it.
      */
     private val suppressedPromoIds = MutableStateFlow<Set<Long>>(emptySet())
+    /** null = automatic (event covering today); "" = explicitly no event. */
+    private val selectedEventUuid = MutableStateFlow<String?>(null)
     private val _messages = MutableStateFlow<CartMessage?>(null)
     private val _oversellPrompt = MutableStateFlow<OversellPrompt?>(null)
 
@@ -178,6 +185,8 @@ the
         stockRepository.observePromos(),
         stockRepository.observeProducts(),
         suppressedPromoIds,
+        stockRepository.observeEvents(),
+        selectedEventUuid,
     ) { values ->
         val cartState = values[0] as Cart
         val method = values[1] as PaymentMethod
@@ -188,6 +197,8 @@ the
         val promos = values[7] as List<Promo>
         val products = values[8] as List<Product>
         val suppressed = values[9] as Set<Long>
+        val events = (values[10] as List<Event>).filter { !it.archived }
+        val eventChoice = values[11] as String?
 
         // Recomputed on every change to the cart, the catalogue or the promo list, so the
         // discount is live as items are scanned and stale matches cannot survive an edit.
@@ -232,6 +243,8 @@ the
                 now = now,
                 applied = matches.map { it.promo.id }.toSet(),
             ),
+            events = events,
+            eventUuid = eventChoice ?: events.firstOrNull { now in it.startAt..it.endAt }?.uuid.orEmpty(),
         )
     }.stateIn(
         scope = viewModelScope,
@@ -320,8 +333,13 @@ the
         note.value = text.take(MaxOrderNoteLength)
     }
 
+    fun setEventUuid(uuid: String) {
+        selectedEventUuid.value = uuid
+    }
+
     fun clearCart() {
         cart.value = cart.value.clear()
+        selectedEventUuid.value = null
         // A memo belongs to one sale; emptying the cart means starting a different one.
         note.value = ""
         // So does a removed promo: the next sale starts with the engine's own answer, not with
@@ -366,6 +384,7 @@ the
                 // Every applying promo's name, joined: the order keeps one row for the sale, so
                 // the receipt has to name all of them or it under-reports what was given.
                 promoName = current.promoName,
+                eventUuid = current.eventUuid,
                 allowNegative = allowNegative,
             )
             isCheckingOut.value = false

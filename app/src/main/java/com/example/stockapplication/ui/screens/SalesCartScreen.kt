@@ -12,6 +12,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -77,6 +79,7 @@ import com.example.stockapplication.data.AppSettings
 import com.example.stockapplication.data.CartLine
 import com.example.stockapplication.data.Category
 import com.example.stockapplication.data.DiscountType
+import com.example.stockapplication.data.capitalizeProductTitle
 import com.example.stockapplication.data.PaymentMethod
 import com.example.stockapplication.data.Product
 import com.example.stockapplication.data.PromoKind
@@ -126,6 +129,7 @@ private fun cardFeeLabel(rateBasisPoints: Int, fixedCents: Long): String = when 
  * The scanner sits at the top because scanning is the primary action here; burying it behind a
  * button would add a tap to every item.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SalesCartScreen(
     state: CartUiState,
@@ -139,6 +143,7 @@ fun SalesCartScreen(
     onClearCart: () -> Unit,
     onPaymentMethodChange: (PaymentMethod) -> Unit,
     onNoteChange: (String) -> Unit,
+    onEventChange: (String) -> Unit = {},
     onCheckout: () -> Unit,
     /** Non-null when the cart only fails because this device's cached count looks too low. */
     oversellPrompt: OversellPrompt? = null,
@@ -290,6 +295,30 @@ fun SalesCartScreen(
                         }
                     }
                 )
+
+                if (state.events.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.cart_event_label),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        FilterChip(
+                            selected = state.eventUuid.isEmpty(),
+                            onClick = { onEventChange("") },
+                            label = { Text(stringResource(R.string.cart_event_none)) },
+                        )
+                        state.events.forEach { event ->
+                            FilterChip(
+                                selected = state.eventUuid == event.uuid,
+                                onClick = { onEventChange(event.uuid) },
+                                label = { Text(event.name) },
+                            )
+                        }
+                    }
+                }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
@@ -761,7 +790,7 @@ private fun CartLineRow(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    line.productName,
+                    capitalizeProductTitle(line.productName),
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

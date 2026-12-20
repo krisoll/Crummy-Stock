@@ -57,6 +57,7 @@ class SuppliesMigrationTest {
             StockDatabase.MIGRATION_11_12,
             StockDatabase.MIGRATION_12_13,
             StockDatabase.MIGRATION_13_14,
+            StockDatabase.MIGRATION_14_15,
         )
             .allowMainThreadQueries()
             .build()

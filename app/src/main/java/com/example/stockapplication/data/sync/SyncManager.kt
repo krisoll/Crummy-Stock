@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.room.withTransaction
 import com.example.stockapplication.data.Category
 import com.example.stockapplication.data.DiscountType
+import com.example.stockapplication.data.Event
 import com.example.stockapplication.data.Material
 import com.example.stockapplication.data.MaterialEntry
 import com.example.stockapplication.data.MaterialEntryLine
@@ -215,6 +216,7 @@ class SyncManager(
             "category" -> applyCategory(request.targetUuid, fields)
             "tag" -> applyTag(request.targetUuid, fields)
             "promo" -> applyPromo(request.targetUuid, fields)
+            "event" -> applyEvent(request.targetUuid, fields)
             "provider" -> applyProvider(request.targetUuid, fields)
             "material" -> applyMaterial(request.targetUuid, fields)
             "materialEntry" -> applyMaterialEntry(request.targetUuid, fields)
@@ -238,6 +240,7 @@ class SyncManager(
             "category" -> "categories"
             "tag" -> "tags"
             "promo" -> "promos"
+            "event" -> "events"
             "provider" -> "providers"
             "material" -> "materials"
             "materialEntry" -> "material_entries"
@@ -251,6 +254,24 @@ class SyncManager(
             return
         }
         dao.deleteByUuid(table, uuid)
+    }
+
+    private suspend fun applyEvent(uuid: String, fields: SyncObject): Boolean {
+        val cur = dao.findEventByUuid(uuid)
+        val next = Event(
+            id = cur?.id ?: 0L,
+            name = fields["name"]?.syncStr() ?: cur?.name ?: return false,
+            startAt = fields["startAt"]?.syncNum() ?: cur?.startAt ?: 0L,
+            endAt = fields["endAt"]?.syncNum() ?: cur?.endAt ?: 0L,
+            place = fields["place"]?.syncStr() ?: cur?.place.orEmpty(),
+            notes = fields["notes"]?.syncStr() ?: cur?.notes.orEmpty(),
+            archived = fields["archived"]?.syncTruthy() ?: cur?.archived ?: false,
+            uuid = uuid,
+            at = System.currentTimeMillis(),
+            dirty = 0,
+        )
+        if (cur == null) dao.insertEventRecord(next) else dao.updateEventRecord(next)
+        return true
     }
 
     private suspend fun applyCategory(uuid: String, fields: SyncObject): Boolean {
@@ -414,6 +435,34 @@ class SyncManager(
             refreshLists()
             ok
         }
+    }
+
+    /**
+     * Clears this device's shop tables, requests, tombstones and stock ledger, forgets the replay
+     * base, then pulls the hub from revision zero. Settings and this installation's ids stay put.
+     */
+    fun startResetFromHub(configToSave: SyncConfig? = null) {
+        if (_state.value.busy) return
+        syncScope.launch {
+            if (configToSave != null) saveConfig(configToSave)
+            clearLocalForHubReset()
+            syncWithImageIndex(SyncMode.SYNC)
+        }
+    }
+
+    suspend fun clearLocalForHubReset() = withContext(Dispatchers.IO) {
+        db.withTransaction { dao.clearLocalDataForHubReset() }
+        baseStore.save(null)
+        val saved = store.load().copy(lastSeq = 0L, lastSyncAt = 0L, hubId = "")
+        store.save(saved)
+        _state.value = _state.value.copy(
+            config = saved,
+            error = "",
+            lastMessage = "",
+            report = null,
+            poolJoin = null,
+        )
+        refreshLists()
     }
 
     /** Forgets the hub identity but keeps this device's own ids and settings. */

@@ -3,6 +3,7 @@ package com.example.stockapplication.data
 import android.content.Context
 import com.example.stockapplication.R
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -11,7 +12,8 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class StockRepository(private val dao: StockDao) {
 
-    fun observeProducts(): Flow<List<Product>> = dao.observeProducts()
+    fun observeProducts(): Flow<List<Product>> =
+        dao.observeProducts().map { rows -> rows.map { it.copy(name = capitalizeProductTitle(it.name)) } }
 
     // ---- Promos -----------------------------------------------------------
 
@@ -66,14 +68,111 @@ class StockRepository(private val dao: StockDao) {
         }
     }
 
-    fun observeProduct(id: Long): Flow<Product?> = dao.observeProduct(id)
+    fun observeProduct(id: Long): Flow<Product?> =
+        dao.observeProduct(id).map { it?.copy(name = capitalizeProductTitle(it.name)) }
+
+    fun observeEvents(): Flow<List<Event>> = dao.observeEvents()
+
+    fun observeEventCosts(): Flow<List<EventCost>> = dao.observeEventCosts()
+
+    suspend fun saveEvent(event: Event): Event {
+        val now = System.currentTimeMillis()
+        val clean = event.copy(
+            name = event.name.trim(),
+            place = event.place.trim(),
+            notes = event.notes.trim(),
+            startAt = event.startAt,
+            endAt = event.endAt.coerceAtLeast(event.startAt),
+            uuid = event.uuid.ifBlank { SyncIds.recordUuid() },
+            at = now,
+            dirty = 1,
+        )
+        return if (clean.id == 0L) {
+            val id = dao.insertEventRecord(clean)
+            clean.copy(id = id)
+        } else {
+            dao.updateEventRecord(clean)
+            clean
+        }
+    }
+
+    suspend fun deleteEvent(event: Event) {
+        val now = System.currentTimeMillis()
+        if (event.uuid.isNotBlank()) {
+            dao.insertTombstone(
+                SyncTombstone(
+                    kind = SyncKinds.EVENT,
+                    uuid = event.uuid,
+                    at = now,
+                    seq = 0L,
+                    reason = "deleted",
+                    dirty = 1,
+                )
+            )
+        }
+        val costs = dao.snapshotEventCosts().filter { it.eventUuid == event.uuid }
+        costs.forEach { cost ->
+            dao.insertTombstone(
+                SyncTombstone(
+                    kind = SyncKinds.EVENT_COST,
+                    uuid = cost.uuid,
+                    at = now,
+                    seq = 0L,
+                    reason = "event deleted",
+                    dirty = 1,
+                )
+            )
+            dao.deleteEventCostRecord(cost)
+        }
+        dao.deleteEventRecord(event)
+    }
+
+    suspend fun addEventCost(
+        eventUuid: String,
+        label: String,
+        amountCents: Long,
+        spentAt: Long,
+        note: String = "",
+        deviceId: String = "",
+    ): EventCost {
+        val now = System.currentTimeMillis()
+        val cost = EventCost(
+            uuid = SyncIds.recordUuid(),
+            eventUuid = eventUuid,
+            label = label.trim(),
+            amountCents = amountCents.coerceAtLeast(0L),
+            spentAt = spentAt,
+            note = note.trim(),
+            deviceId = deviceId,
+            at = now,
+            seq = 0L,
+            dirty = 1,
+        )
+        dao.upsertEventCost(cost)
+        return cost
+    }
+
+    suspend fun deleteEventCost(cost: EventCost) {
+        val now = System.currentTimeMillis()
+        dao.insertTombstone(
+            SyncTombstone(
+                kind = SyncKinds.EVENT_COST,
+                uuid = cost.uuid,
+                at = now,
+                seq = 0L,
+                reason = "deleted",
+                dirty = 1,
+            )
+        )
+        dao.deleteEventCostRecord(cost)
+    }
 
     fun observeSales(): Flow<List<Sale>> = dao.observeSales()
 
     fun observeRecentSales(limit: Int = 20): Flow<List<Sale>> = dao.observeRecentSales(limit)
 
     suspend fun findByBarcode(barcode: String): Product? =
-        dao.findByBarcode(barcode.trim())
+        dao.findByBarcode(barcode.trim())?.let { it.copy(name = capitalizeProductTitle(it.name)) }
 
     // ---- Categories -------------------------------------------------------
 
@@ -190,7 +289,7 @@ class StockRepository(private val dao: StockDao) {
         recipe: List<ProductMaterial> = emptyList(),
     ): AddResult {
         val cleanBarcode = barcode.trim()
-        val cleanName = name.trim()
+        val cleanName = capitalizeProductTitle(name.trim())
         require(cleanBarcode.isNotEmpty()) { context.getString(R.string.error_barcode_empty) }
         require(cleanName.isNotEmpty()) { context.getString(R.string.error_name_empty) }
         require(quantity > 0) { context.getString(R.string.error_quantity_positive) }
@@ -235,7 +334,7 @@ class StockRepository(private val dao: StockDao) {
         dao.updateProduct(
             product.copy(
                 barcode = product.barcode.trim(),
-                name = product.name.trim(),
+                name = capitalizeProductTitle(product.name.trim()),
                 priceCents = product.priceCents.coerceAtLeast(0L),
                 quantity = product.quantity.coerceAtLeast(0),
                 imagePath = product.imagePath?.takeIf { it.isNotBlank() },
@@ -328,6 +427,7 @@ class StockRepository(private val dao: StockDao) {
         note: String = "",
         promoDiscountCents: Long = 0L,
         promoName: String = "",
+        eventUuid: String = "",
         allowNegative: Boolean = false,
     ): CheckoutResult {
         if (lines.isEmpty()) return CheckoutResult.EmptyCart
@@ -375,6 +475,7 @@ class StockRepository(private val dao: StockDao) {
             totalCents = totals.totalCents,
             itemCount = lines.sumOf { it.quantity },
             note = note.trim().take(MaxOrderNoteLength),
+            eventUuid = eventUuid,
         )
 
         return when (val result = dao.completeOrder(order, sales, allowNegative = allowNegative)) {

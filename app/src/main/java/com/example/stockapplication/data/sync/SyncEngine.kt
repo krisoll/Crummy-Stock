@@ -51,6 +51,8 @@ object SyncEngine {
         "productMaterials" to "productMaterial",
         "productTags" to "productTag",
         "promos" to "promo",
+        "events" to "event",
+        "eventCosts" to "eventCost",
         "providers" to "provider",
         "tags" to "tag",
         "products" to "product",
@@ -261,8 +263,10 @@ object SyncEngine {
     private fun hidden(state: SyncObject, key: String, row: SyncObject): SyncObject? {
         if (key == "stock" || key == "images" || key == "requests" || key == "tombstones") return null
         if (key == "lines") {
-            /* A cancelled order takes its lines with it — one tombstone for the event, not one per
-               line, which is why the line rows never have to be rewritten. */
+            /* A single line can be tombstoned (duplicate cleanup); a cancelled order takes all its
+               lines with it through one order tombstone. */
+            val own = tombFor(state, "saleLine", row["uuid"].syncStr())
+            if (own != null && own["seq"].syncNum() >= row["seq"].syncNum()) return own
             val byOrder = tombFor(state, "order", row["orderUuid"].syncStr())
             return if (byOrder != null && byOrder["seq"].syncNum() >= row["seq"].syncNum()) byOrder else null
         }
@@ -286,7 +290,9 @@ object SyncEngine {
             rows.forEach { item ->
                 val row = item as? SyncObject ?: return@forEach
                 val tomb = if (key == "lines") {
-                    tombs["order|" + row["orderUuid"].syncStr()]
+                    val own = tombs["saleLine|" + row["uuid"].syncStr()]
+                    if (own != null && own["seq"].syncNum() >= row["seq"].syncNum()) own
+                    else tombs["order|" + row["orderUuid"].syncStr()]
                 } else {
                     tombs[listKind(key) + "|" + row["uuid"].syncStr()]
                 }
@@ -562,7 +568,7 @@ object SyncEngine {
                     }
                     /* A sub cannot rewrite the catalogue, even if a malformed rev tries: its
                        edits are requests (§6.7). */
-                    if (rev["kind"].syncStr() == "sub") return@forEach
+                    if (rev["kind"].syncStr() == "sub" && kind != "eventCost") return@forEach
                     val key = if (kind == "productTag") "productTags" else KIND_NAME[kind] ?: return@forEach
                     val fields = op["fields"] as? SyncObject ?: syncObject()
                     val rows = list(state, key)
@@ -891,6 +897,7 @@ object SyncEngine {
         /* Catalogue: a sub never publishes one — its edits leave as requests (§6.7). */
         if (isMain) {
             CATALOG_KEYS.forEach { key ->
+                if (key == "eventCosts") return@forEach
                 list(state, key).forEach { item ->
                     val row = item as? SyncObject ?: return@forEach
                     if (!full && !row["dirty"].syncTruthy()) return@forEach
@@ -1002,6 +1009,23 @@ object SyncEngine {
             }
         }
 
+        /* Event costs are append-only and every role can add one; the uuid is the idempotence key. */
+        list(state, "eventCosts").forEach { item ->
+            val row = item as? SyncObject ?: return@forEach
+            if (!full && !row["dirty"].syncTruthy()) return@forEach
+            if (row["uuid"].syncStr().isEmpty()) return@forEach
+            push(
+                syncObjectOf(
+                    "op" to "add",
+                    "kind" to "eventCost",
+                    "uuid" to row["uuid"].syncStr(),
+                    "at" to row["at"].syncNum(),
+                    "fields" to opFields(row),
+                ),
+                "catalog",
+            )
+        }
+
         list(state, "requests").forEach { item ->
             val row = item as? SyncObject ?: return@forEach
             if (!full && !row["dirty"].syncTruthy()) return@forEach
@@ -1022,7 +1046,7 @@ object SyncEngine {
                     ),
                     "deletes",
                 )
-                isMain || kind == "order" || kind == "saleLine" -> push(
+                isMain || kind == "order" || kind == "saleLine" || kind == "eventCost" -> push(
                     syncObjectOf(
                         "op" to "del",
                         "kind" to kind,
